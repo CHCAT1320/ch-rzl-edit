@@ -1366,7 +1366,8 @@ export function drawChart(): void {
     spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
     lastAudioTime = currentSeconds;
   } else {
-    // Editing and seeking must never synthesize gameplay hits.
+    // Editing should still play hit sounds, but never keep gameplay effects.
+    spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
     lastAudioTime = currentSeconds;
     hitEffects = [];
   }

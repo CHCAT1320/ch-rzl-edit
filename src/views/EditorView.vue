@@ -14,7 +14,7 @@ import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { restoreMusicElement, resetSession, hasImportedChart } from "../fileManager";
 import { isDialogOpen, showConfirm } from "../dialog";
 import { isOverlayOpen } from "../overlay";
-import { preloadHitSounds, resumeHitSounds } from "../hitSound";
+import { resumeHitSounds } from "../hitSound";
 import EditorHeader from "../components/EditorHeader.vue";
 import EditorSidebar from "../components/EditorSidebar.vue";
 import CloneDialog from "../components/CloneDialog.vue";
@@ -115,10 +115,11 @@ function handleWindowBlur(): void {
 }
 
 function handleAudioSeeking(): void {
-  resetPlaybackState();
+  refreshChart();
 }
 
 function handleAudioPlay(): void {
+  refreshChart();
   void resumeHitSounds();
 }
 
@@ -128,8 +129,8 @@ onMounted(() => {
   redraw();
   startChartRenderer();
 
-  void preloadHitSounds().catch((error: unknown) => {
-    console.error("打击音效预加载失败", error);
+  void resumeHitSounds().catch((error: unknown) => {
+    console.error("打击音效初始化失败", error);
   });
 
   audioElement = document.querySelector<HTMLAudioElement>("#audio");

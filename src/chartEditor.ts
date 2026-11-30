@@ -727,7 +727,20 @@ function setupSettings(): void {
     chart.bPM = readClamped(event.target as HTMLInputElement, 1, 999, 120);
     notifyChange();
   });
-  document.querySelector("#addBpmShift")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.bpmShifts ??= []).push({ time: 0, value: 1 }); refreshSettings(); notifyChange(); });
+  document.querySelector("#addBpmShift")?.addEventListener("click", () => {
+    if (!chart) return;
+    snapshot();
+    const shifts = (chart.bpmShifts ??= []);
+    const last = shifts[shifts.length - 1];
+    shifts.push({
+      time: last && Number.isFinite(last.time) ? last.time + 1 : 0,
+      value: last?.value ?? 1,
+      easeType: last?.easeType ?? 0,
+      floorPosition: 0,
+    });
+    refreshSettings();
+    notifyChange();
+  });
   document.querySelector("#addTheme")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.themes ??= []).push({ colorsList: [{ r: 20, g: 20, b: 20, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }] }); (chart.challengeTimes ??= []).push({ start: 0, end: 0, transTime: 0 }); refreshSettings(); notifyChange(); });
   document.querySelector("#addChallenge")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.challengeTimes ??= []).push({ start: 0, end: 0, transTime: 0 }); (chart.themes ??= []).push({ colorsList: [{ r: 20, g: 20, b: 20, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }] }); refreshSettings(); notifyChange(); });
   document.querySelector("#addLineColor")?.addEventListener("click", () => {
@@ -1028,6 +1041,19 @@ function snapX(value: number): number {
 
 function currentTime(): number {
   return document.querySelector<HTMLAudioElement>("#audio")?.currentTime ?? 0;
+}
+
+function bpmAtSeconds(seconds: number): number {
+  const bpm = chart?.bPM ?? chart?.bpm ?? 120;
+  const shifts = [...(chart?.bpmShifts ?? [])].sort((left, right) => left.time - right.time);
+  if (shifts.length === 0) return bpm;
+  const tick = secondsToTick(seconds);
+  let value = shifts[0].value;
+  for (const shift of shifts) {
+    if (shift.time > tick) break;
+    value = shift.value;
+  }
+  return bpm * value;
 }
 
 function secondsToTick(seconds: number): number {
@@ -1805,7 +1831,8 @@ export function setupChartEditor(): () => void {
     if (!audio?.src) return;
     event.preventDefault();
     audio.pause();
-    const step = 60 / ((Number((chart as EditorChart & { bPM?: number } | null)?.bPM) || 120) * Math.max(1, Number(document.querySelector<HTMLInputElement>("#beatDensity")?.value) || 1));
+    const density = Math.max(1, Number(document.querySelector<HTMLInputElement>("#beatDensity")?.value) || 1);
+    const step = 60 / (bpmAtSeconds(audio.currentTime) * density);
     const duration = Number.isFinite(audio.duration) ? audio.duration : Number.POSITIVE_INFINITY;
     audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime - Math.sign(event.deltaY) * step));
     window.dispatchEvent(new Event("editorseek"));
