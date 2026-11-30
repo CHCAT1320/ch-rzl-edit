@@ -996,8 +996,35 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
   for (let index = 0; index < line.linePoints.length - 1; index += 1) {
     const start = line.linePoints[index];
     const end = line.linePoints[index + 1];
-    const p0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
-    const p1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+    const move = chart?.canvasMoves[start.canvasIndex];
+    const startTime = tickToSeconds(start.time);
+    const endTime = tickToSeconds(end.time);
+    const path: Point[] = [];
+    if (move && start.canvasIndex === end.canvasIndex && move.speedKeyPoints.length > 0) {
+      const rawStart = rawPointPosition(start, seconds, viewportScale, cameraScale, cameraX);
+      const rawEnd = rawPointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+      const metrics = renderMetrics(viewportScale);
+      const canvasY = currentCanvasY(seconds, start.canvasIndex);
+      for (let part = 0; part <= 16; part += 1) {
+        const ratio = part / 16;
+        const sampleSeconds = startTime + (endTime - startTime) * ratio;
+        const floor = speedFloor(sampleSeconds, move.speedKeyPoints);
+        const x = rawStart.x + (rawEnd.x - rawStart.x) * ease(start.easeType, ratio);
+        const y = metrics.ringY - (floor - canvasY) * cameraScale * speedRatio() * metrics.height;
+        path.push(canvasTransformPoint({ x, y }, seconds, start.canvasIndex, viewportScale, cameraScale, cameraX));
+      }
+    } else {
+      const p0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
+      const p1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      for (let part = 0; part <= 16; part += 1) {
+        const ratio = part / 16;
+        path.push({ x: p0.x + dx * ease(start.easeType, ratio), y: p0.y + dy * ratio });
+      }
+    }
+    const p0 = path[0];
+    const p1 = path[path.length - 1];
     if (!segmentIntersectsScreen(
       cameraTransformPoint(p0, seconds, viewportScale, cameraScale),
       cameraTransformPoint(p1, seconds, viewportScale, cameraScale),
@@ -1006,9 +1033,7 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     )) continue;
     const startColor = pointColors[index];
     const endColor = pointColors[index + 1];
-    const dx = p1.x - p0.x;
-    const dy = p1.y - p0.y;
-    const lengthSq = dx * dx + dy * dy;
+    const lengthSq = (p1.x - p0.x) ** 2 + (p1.y - p0.y) ** 2;
     if (lengthSq <= 1e-12) {
       fillCircle(p0.x, p0.y, Math.max(1, 3 * viewportScale), startColor);
       continue;
@@ -1019,12 +1044,9 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     context.strokeStyle = gradient;
     context.lineJoin = "round";
     context.beginPath();
-    for (let part = 0; part <= 16; part += 1) {
-      const ratio = part / 16;
-      const x = p0.x + dx * ease(start.easeType, ratio);
-      const y = p0.y + dy * ratio;
-      if (part === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
+    for (const point of path) {
+      if (point === p0) context.moveTo(point.x, point.y);
+      else context.lineTo(point.x, point.y);
     }
     context.stroke();
   }
@@ -1045,17 +1067,20 @@ function drawJudgeRings(context: CanvasRenderingContext2D, line: Line, currentSe
   const endTime = tickToSeconds(end.time);
   if (currentSeconds < startTime || currentSeconds > endTime) return;
   const ratio = (currentSeconds - startTime) / (endTime - startTime || 1);
-  const startPosition = pointPosition(start, currentSeconds, viewportScale, cameraScale, cameraX);
-  const endPosition = pointPosition(end, currentSeconds, viewportScale, cameraScale, cameraX);
-  const position = cameraTransformPoint(
+  const rawStart = rawPointPosition(start, currentSeconds, viewportScale, cameraScale, cameraX);
+  const rawEnd = rawPointPosition(end, currentSeconds, viewportScale, cameraScale, cameraX);
+  const ringStart = canvasTransformPoint(
     {
-      x: startPosition.x + (endPosition.x - startPosition.x) * ease(start.easeType, ratio),
-      y: startPosition.y + (endPosition.y - startPosition.y) * ratio,
+      x: rawStart.x + (rawEnd.x - rawStart.x) * ease(start.easeType, ratio),
+      y: renderMetrics(viewportScale).ringY,
     },
     currentSeconds,
+    start.canvasIndex,
     viewportScale,
     cameraScale,
+    cameraX,
   );
+  const position = cameraTransformPoint(ringStart, currentSeconds, viewportScale, cameraScale);
   const x = position.x;
   const judgeY = position.y;
   const ringRadius = Math.max(1, 30 * cameraScale * viewportScale);
