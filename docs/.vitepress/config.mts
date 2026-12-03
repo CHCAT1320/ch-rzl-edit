@@ -28,6 +28,7 @@ export default defineConfig({
           { text: "快速开始", link: "/guide/getting-started" },
           { text: "界面与使用方法", link: "/guide/usage" },
           { text: "预览与渲染规则", link: "/guide/rendering" },
+          { text: "发布与构建工作流", link: "/guide/release" },
         ],
       },
       {

@@ -82,9 +82,15 @@ bun run release:tag v0.2.0   # 指定标签，需与版本号一致
   - Web 版编辑器路径为 `<Pages 地址>/app/`，文档位于 Pages 根路径。
   - 首次使用需在仓库 **Settings → Pages → Build and deployment** 将 Source 设为 **GitHub Actions**。
   - base 会从 GitHub Pages 配置自动读取：项目站点为 `/<仓库名>/`，绑定自定义域名后为 `/`；如需强制覆盖，可设置仓库变量 `DOCS_BASE`。
-- **Release**：`.github/workflows/release.yml` 在推送 `v*` 或数字开头的 tag 时，于 `windows-latest` 构建 NSIS 安装包、MSI 安装包、便携版 ZIP 和校验和，并创建 **draft release** 上传产物。
+- **Release**：`.github/workflows/release.yml` 在推送 `v*` 或数字开头的 tag 时自动执行矩阵构建：
+  - Windows x64：NSIS、MSI、便携版 ZIP
+  - macOS x64 / arm64：DMG
+  - Linux x64 / arm64：DEB、RPM、AppImage
+  - 汇总全部产物、生成 `SHA256SUMS.txt`，并创建 **draft release** 上传产物。
 
-构建完成后到 GitHub Releases 检查草稿并手动发布。
+构建完成后到 GitHub Releases 检查草稿、补充发布说明并手动发布。完整流程图与顺序见 [发布与构建工作流](docs/guide/release.md)。
+
+**向已有 Release 追加产物**：在 Actions 中手动运行 **Release**，填写已有 tag 并选择 `append`；适用于给已发布版本补充新平台或重新上传产物。
 
 ## 目录
 

@@ -32,6 +32,7 @@ features:
 | [快速开始](/guide/getting-started) | 环境要求、安装依赖、开发运行、构建打包 |
 | [界面与使用方法](/guide/usage) | 界面区域、导入导出、编辑模式、选择与拖动、属性面板 |
 | [预览与渲染规则](/guide/rendering) | 坐标体系、颜色混合、音符类型、主题与 Riztime 过渡 |
+| [发布与构建工作流](/guide/release) | 多平台矩阵构建、自动草稿与追加发布流程 |
 | [谱面 JSON 格式](/reference/chart-format) | 字段说明、示例、导出规则 |
 | [快捷键一览](/reference/shortcuts) | 编辑与播放快捷键 |
 | [常见问题](/reference/faq) | 导入、音频、音画同步、渲染差异等问题 |
