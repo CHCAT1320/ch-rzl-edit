@@ -85,6 +85,16 @@ interface Point {
   y: number;
 }
 
+interface LineRenderInfo {
+  minSeconds: number;
+  maxSeconds: number;
+  hasNotes: boolean;
+  canvasIndexes: Set<number>;
+  floorCanvasIndex: number | null;
+  minFloor: number;
+  maxFloor: number;
+}
+
 const DESIGN_WIDTH = 720;
 const DESIGN_HEIGHT = 1280;
 const AUDIO_ID = "audio";
@@ -121,6 +131,7 @@ let displayedFps = 0;
 const tickSecondsCache = new Map<number, number>();
 let renderCacheSecond = Number.NaN;
 const canvasPositionCache = new Map<number, Point>();
+const lineRenderInfoCache = new Map<Line, LineRenderInfo>();
 let renderSurfaceWidth = DESIGN_WIDTH;
 let renderSurfaceHeight = DESIGN_HEIGHT;
 
@@ -326,6 +337,84 @@ function currentCanvasY(seconds: number, index: number): number {
   return number(point.floorPosition) + (seconds - tickToSeconds(point.time)) * number(point.value);
 }
 
+function getLineRenderInfo(line: Line): LineRenderInfo {
+  const cached = lineRenderInfoCache.get(line);
+  if (cached) return cached;
+  let minSeconds = Number.POSITIVE_INFINITY;
+  let maxSeconds = Number.NEGATIVE_INFINITY;
+  let minTick = Number.POSITIVE_INFINITY;
+  let maxTick = Number.NEGATIVE_INFINITY;
+  let minFloor = Number.POSITIVE_INFINITY;
+  let maxFloor = Number.NEGATIVE_INFINITY;
+  const canvasIndexes = new Set<number>();
+  for (const point of line.linePoints) {
+    const seconds = tickToSeconds(point.time);
+    if (seconds < minSeconds) minSeconds = seconds;
+    if (seconds > maxSeconds) maxSeconds = seconds;
+    if (point.time < minTick) minTick = point.time;
+    if (point.time > maxTick) maxTick = point.time;
+    const floor = number(point.floorPosition);
+    if (floor < minFloor) minFloor = floor;
+    if (floor > maxFloor) maxFloor = floor;
+    canvasIndexes.add(point.canvasIndex);
+  }
+  const floorCanvasIndex = canvasIndexes.size === 1 ? [...canvasIndexes][0] : null;
+  if (floorCanvasIndex !== null) {
+    const speedPoints = chart?.canvasMoves[floorCanvasIndex]?.speedKeyPoints ?? [];
+    for (const point of speedPoints) {
+      if (point.time < minTick || point.time > maxTick) continue;
+      const floor = number(point.floorPosition);
+      if (floor < minFloor) minFloor = floor;
+      if (floor > maxFloor) maxFloor = floor;
+    }
+  }
+  const info = {
+    minSeconds,
+    maxSeconds,
+    hasNotes: line.notes.length > 0,
+    canvasIndexes,
+    floorCanvasIndex,
+    minFloor,
+    maxFloor,
+  };
+  lineRenderInfoCache.set(line, info);
+  return info;
+}
+
+function canCullLinesByTime(): boolean {
+  return chart !== null;
+}
+
+function canCullLinesByFloor(seconds: number, viewportScale: number): boolean {
+  if (!chart) return false;
+  if (cameraRotationRadians(seconds) !== 0 || cameraYOffset(seconds, viewportScale) !== 0) return false;
+  for (let index = 0; index < chart.canvasMoves.length; index += 1) {
+    if (canvasRotation(seconds, index) !== 0 || canvasYOffset(seconds, index) !== 0) return false;
+  }
+  return true;
+}
+
+function lineIsVisibleAt(info: LineRenderInfo, seconds: number): boolean {
+  const margin = 4;
+  return seconds >= info.minSeconds - margin && seconds <= info.maxSeconds + margin;
+}
+
+function lineIsVisibleByFloor(
+  info: LineRenderInfo,
+  seconds: number,
+  viewportScale: number,
+  cameraScale: number,
+): boolean {
+  if (info.floorCanvasIndex === null) return true;
+  const canvasFloor = canvasPosition(seconds, info.floorCanvasIndex).y;
+  const metrics = renderMetrics(viewportScale);
+  const scale = cameraScale * speedRatio() * metrics.height;
+  const top = metrics.ringY - (info.maxFloor - canvasFloor) * scale;
+  const bottom = metrics.ringY - (info.minFloor - canvasFloor) * scale;
+  const margin = renderSurfaceHeight;
+  return bottom >= -margin && top <= renderSurfaceHeight + margin;
+}
+
 function findLinePointCanvasIndex(linePoints: LinePoint[], tick: number): number {
   if (linePoints.length === 0) return 0;
 
@@ -414,6 +503,7 @@ function recalculateBpmShiftPositions(): void {
 
 function sortChartData(): void {
   if (!chart) return;
+  lineRenderInfoCache.clear();
   const byTime = (left: { time: number }, right: { time: number }) => left.time - right.time;
   if (!chart.bpmShifts) chart.bpmShifts = [];
   chart.bpmShifts.sort(byTime);
@@ -683,10 +773,14 @@ function drawScene(
   const noteColor = color(themeColor(themeIndex, 1, { r: 255, g: 255, b: 255, a: 255 }));
   context.save();
   applyCameraTransform(context, currentSeconds, viewportScale, cameraScale);
+  const cullLines = canCullLinesByFloor(currentSeconds, viewportScale);
   for (const line of chart?.lines ?? []) {
+    const info = getLineRenderInfo(line);
+    if (cullLines && !lineIsVisibleByFloor(info, currentSeconds, viewportScale, cameraScale)) continue;
     drawLine(context, line, currentSeconds, viewportScale, cameraScale, cameraX);
   }
   for (const line of chart?.lines ?? []) {
+    if (line.notes.length === 0) continue;
     for (const note of line.notes) {
       drawNote(context, line, note, currentSeconds, viewportScale, cameraScale, cameraX, noteColor);
     }
@@ -704,7 +798,7 @@ function drawCanvasIndexes(
   if (!chart) return;
   if (!document.querySelector<HTMLInputElement>("#showCanvasIndex")?.checked) return;
   const metrics = renderMetrics(viewportScale);
-  const fontSize = Math.max(12, 70 * Math.max(cameraScale, 0.25) * viewportScale);
+  const fontSize = Math.max(12, 70 * viewportScale);
   const count = chart.canvasMoves.length;
   const minY = fontSize * 0.6;
   const maxY = metrics.height - fontSize * 0.6;
@@ -743,13 +837,16 @@ function drawEditorObjects(
   const selectedPoints = new Set(state.selectedItems.flatMap((item) => item.point ? [item.point] : []));
   const selectedNotes = new Set(state.selectedItems.flatMap((item) => item.note ? [item.note] : []));
   context.save();
+  const cullByTime = canCullLinesByTime();
   const editorPosition = (point: LinePoint): Point => ({
     x: (point.xPosition + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
     y: getEditTimeY(tickToSeconds(point.time), seconds, DESIGN_HEIGHT * viewportScale),
   });
   for (const line of state.chart.lines) {
     const points = line.linePoints;
-    if (!points.some((point) => point.canvasIndex === state.canvasIndex)) continue;
+    const info = getLineRenderInfo(line);
+    if (!info.canvasIndexes.has(state.canvasIndex)) continue;
+    if (cullByTime && !lineIsVisibleAt(info, seconds)) continue;
 
     const selectedLine = state.selected?.line === line;
     const visiblePoints = points.map(editorPosition);
@@ -980,7 +1077,7 @@ function drawThemeBackground(context: CanvasRenderingContext2D, themeIndex: numb
   context.fillRect(-width / 2, 0, width, height);
 }
 
-function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number): void {
+function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, cullSegments = false): void {
   if (line.linePoints.length === 0) return;
   const lineColor = currentColor(seconds, line.lineColor);
   const pointColors = line.linePoints.map((point) => mixColor(point.color, lineColor));
@@ -999,6 +1096,17 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     const move = chart?.canvasMoves[start.canvasIndex];
     const startTime = tickToSeconds(start.time);
     const endTime = tickToSeconds(end.time);
+    const endpoint0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
+    const endpoint1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+    if (cullSegments) {
+      const screen0 = cameraTransformPoint(endpoint0, seconds, viewportScale, cameraScale);
+      const screen1 = cameraTransformPoint(endpoint1, seconds, viewportScale, cameraScale);
+      const margin = renderSurfaceHeight;
+      if (
+        (screen0.y < -margin && screen1.y < -margin) ||
+        (screen0.y > renderSurfaceHeight + margin && screen1.y > renderSurfaceHeight + margin)
+      ) continue;
+    }
     const path: Point[] = [];
     if (move && start.canvasIndex === end.canvasIndex && move.speedKeyPoints.length > 0) {
       const rawStart = rawPointPosition(start, seconds, viewportScale, cameraScale, cameraX);
@@ -1014,13 +1122,11 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
         path.push(canvasTransformPoint({ x, y }, seconds, start.canvasIndex, viewportScale, cameraScale, cameraX));
       }
     } else {
-      const p0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
-      const p1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
+      const dx = endpoint1.x - endpoint0.x;
+      const dy = endpoint1.y - endpoint0.y;
       for (let part = 0; part <= 16; part += 1) {
         const ratio = part / 16;
-        path.push({ x: p0.x + dx * ease(start.easeType, ratio), y: p0.y + dy * ratio });
+        path.push({ x: endpoint0.x + dx * ease(start.easeType, ratio), y: endpoint0.y + dy * ratio });
       }
     }
     const p0 = path[0];
@@ -1419,7 +1525,11 @@ export function drawChart(): void {
     drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex);
     context.restore();
   }
+  const cullRingsByTime = canCullLinesByTime();
   for (const line of chart.lines) {
+    const info = getLineRenderInfo(line);
+    if (!info.hasNotes && line.judgeRingColor.length === 0) continue;
+    if (cullRingsByTime && !lineIsVisibleAt(info, currentSeconds)) continue;
     drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
   }
   drawHitEffects(

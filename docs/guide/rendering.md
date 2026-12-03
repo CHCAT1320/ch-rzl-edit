@@ -46,7 +46,7 @@ y = 判定圈Y − (floorPosition − canvasFloor) × cameraScale × 流速系�
 - Camera Y / 旋转只应用于谱面内容（线、音符、判定圈），不应用于打击特效、UI 和 Riztime 过渡遮罩。
 - 打击特效在音符经过全部变换后的实际位置生成，特效本身保持屏幕方向，不随 Camera 旋转。
 - 判定圈的 X 跟随对应线在当前位置，Y 锚定在判定线 **74%** 处，再应用 Canvas/Camera 变换；不会因为稀疏线节点或 `speed=0` 的线性插值而上下漂移。
-- Canvas 序号使用 Canvas X 位置，加上 Canvas Y 偏移，并旋转到与 Canvas 相同的角度；Camera 旋转和 Camera Y 不影响序号。
+- Canvas 序号使用 Canvas X 位置，加上 Canvas Y 偏移，并旋转到与 Canvas 相同的角度；Camera 缩放会移动序号的 X/Y，但字号保持不变；Camera 旋转和 Camera Y 不影响序号。
 
 ## 音符类型与颜色
 
