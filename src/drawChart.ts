@@ -1054,7 +1054,7 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
   if (line.linePoints.length === 1) {
     const point = line.linePoints[0];
     const position = pointPosition(point, seconds, viewportScale, cameraScale, cameraX);
-    fillCircle(position.x, position.y, Math.max(1, 10 * viewportScale), pointColors[0]);
+    fillCircle(position.x, position.y, Math.max(1, 3 * viewportScale), pointColors[0]);
   }
 }
 
@@ -1387,26 +1387,18 @@ export function drawChart(): void {
   const cameraScale = keyPointValue(currentSeconds, chart.cameraMove.scaleKeyPoints, 0);
   const centerX = center.x + center.width / 2;
   const state = themeState(currentSeconds);
-  if (!isEditMode()) {
-    spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
-    lastAudioTime = currentSeconds;
-  } else {
-    // Editing should still play hit sounds, but never keep gameplay effects.
-    spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
-    lastAudioTime = currentSeconds;
-    hitEffects = [];
-  }
+  spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
+  lastAudioTime = currentSeconds;
   context.save();
   context.clearRect(0, 0, bounds.width, bounds.height);
   context.translate(centerX, center.y);
   const activeTheme = state.active > 0 ? state.active : 0;
-  const editing = isEditMode();
-  if (!state.transition || editing) {
+  if (!state.transition) {
     drawThemeBackground(context, activeTheme, center.width, center.height);
-    if (!editing) drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme);
+    drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme);
   }
 
-  if (!editing && state.transition && chart.challengeTimes) {
+  if (state.transition && chart.challengeTimes) {
     const transitionIndex = chart.challengeTimes.findIndex((challenge) => challenge === state.transition);
     const challengeIndex = transitionIndex + 1;
     const baseThemeIndex = challengeBaseTheme(transitionIndex);
@@ -1427,10 +1419,8 @@ export function drawChart(): void {
     drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex);
     context.restore();
   }
-  if (!editing) {
-    for (const line of chart.lines) {
-      drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
-    }
+  for (const line of chart.lines) {
+    drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
   }
   drawHitEffects(
     context,
@@ -1440,7 +1430,7 @@ export function drawChart(): void {
     themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
     activeTheme > 0,
   );
-  if (!editing) drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
+  drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
   drawCombo(context, scale);
   drawFps(context, scale);
   drawSideMasks(context, bounds.width, bounds.height - center.y, center.width);
