@@ -132,8 +132,13 @@ const tickSecondsCache = new Map<number, number>();
 let renderCacheSecond = Number.NaN;
 const canvasPositionCache = new Map<number, Point>();
 const lineRenderInfoCache = new Map<Line, LineRenderInfo>();
+let colorTimeCache = new WeakMap<ColorPoint[], number[]>();
 let renderSurfaceWidth = DESIGN_WIDTH;
 let renderSurfaceHeight = DESIGN_HEIGHT;
+let chartRevision = 0;
+let previewCacheCanvas: HTMLCanvasElement | null = null;
+let previewCacheContext: CanvasRenderingContext2D | null = null;
+let previewCacheKey = "";
 
 interface HitEffect {
   x: number;
@@ -172,25 +177,43 @@ function mixColor(base: ChartColor, overlay: ChartColor | undefined): ChartColor
   };
 }
 
+function colorTimes(points: ColorPoint[]): number[] {
+  const cached = colorTimeCache.get(points);
+  if (cached) return cached;
+  const times = points.map((point) => tickToSeconds(point.time));
+  colorTimeCache.set(points, times);
+  return times;
+}
+
 function currentColor(seconds: number, points: ColorPoint[]): ChartColor | undefined {
   if (points.length === 0) return undefined;
-  let current = points[0].startColor;
-  for (let index = 0; index < points.length; index += 1) {
-    const point = points[index];
-    const start = tickToSeconds(point.time);
-    const end = index + 1 < points.length ? tickToSeconds(points[index + 1].time) : Number.POSITIVE_INFINITY;
-    if (seconds > end) continue;
-    if (seconds < start) break;
-    const ratio = Number.isFinite(end) ? (seconds - start) / (end - start || 1) : 0;
-    current = {
-      r: number(point.startColor.r) + (number(point.endColor.r) - number(point.startColor.r)) * ratio,
-      g: number(point.startColor.g) + (number(point.endColor.g) - number(point.startColor.g)) * ratio,
-      b: number(point.startColor.b) + (number(point.endColor.b) - number(point.startColor.b)) * ratio,
-      a: number(point.startColor.a, 255) + (number(point.endColor.a, 255) - number(point.startColor.a, 255)) * ratio,
-    };
-    break;
+  const times = colorTimes(points);
+  if (seconds < times[0]) return points[0].startColor;
+
+  let left = 0;
+  let right = times.length - 1;
+  let index = 0;
+  while (left <= right) {
+    const middle = Math.floor((left + right) / 2);
+    if (times[middle] <= seconds) {
+      index = middle;
+      left = middle + 1;
+    } else {
+      right = middle - 1;
+    }
   }
-  return current;
+
+  const point = points[index];
+  if (index + 1 >= points.length) return point.startColor;
+  const start = times[index];
+  const end = times[index + 1];
+  const ratio = (seconds - start) / (end - start || 1);
+  return {
+    r: number(point.startColor.r) + (number(point.endColor.r) - number(point.startColor.r)) * ratio,
+    g: number(point.startColor.g) + (number(point.endColor.g) - number(point.startColor.g)) * ratio,
+    b: number(point.startColor.b) + (number(point.endColor.b) - number(point.startColor.b)) * ratio,
+    a: number(point.startColor.a, 255) + (number(point.endColor.a, 255) - number(point.startColor.a, 255)) * ratio,
+  };
 }
 
 function themeState(seconds: number): { active: number; transition: ChallengeTime | null; progress: number; entering: boolean } {
@@ -504,6 +527,7 @@ function recalculateBpmShiftPositions(): void {
 function sortChartData(): void {
   if (!chart) return;
   lineRenderInfoCache.clear();
+  colorTimeCache = new WeakMap();
   const byTime = (left: { time: number }, right: { time: number }) => left.time - right.time;
   if (!chart.bpmShifts) chart.bpmShifts = [];
   chart.bpmShifts.sort(byTime);
@@ -1422,6 +1446,8 @@ function seconds(): number {
 
 export function setChart(value: unknown): void {
   chart = value as Chart;
+  chartRevision += 1;
+  previewCacheKey = "";
   tickSecondsCache.clear();
   canvasPositionCache.clear();
   renderCacheSecond = Number.NaN;
@@ -1432,6 +1458,8 @@ export function setChart(value: unknown): void {
 
 export function refreshChart(): void {
   if (!chart) return;
+  chartRevision += 1;
+  previewCacheKey = "";
   tickSecondsCache.clear();
   canvasPositionCache.clear();
   renderCacheSecond = Number.NaN;
@@ -1495,60 +1523,107 @@ export function drawChart(): void {
   const state = themeState(currentSeconds);
   spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
   lastAudioTime = currentSeconds;
-  context.save();
-  context.clearRect(0, 0, bounds.width, bounds.height);
-  context.translate(centerX, center.y);
-  const activeTheme = state.active > 0 ? state.active : 0;
-  if (!state.transition) {
-    drawThemeBackground(context, activeTheme, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme);
-  }
-
-  if (state.transition && chart.challengeTimes) {
-    const transitionIndex = chart.challengeTimes.findIndex((challenge) => challenge === state.transition);
-    const challengeIndex = transitionIndex + 1;
-    const baseThemeIndex = challengeBaseTheme(transitionIndex);
-    // Draw the scene that remains visible outside the transition circle.
-    context.save();
-    context.beginPath();
-    context.rect(-center.width, 0, center.width * 2, center.height);
-    context.clip();
-    drawThemeBackground(context, baseThemeIndex, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex);
-    context.restore();
-    context.save();
-    context.beginPath();
-    const transitionY = state.entering ? center.height : 0;
-    context.arc(0, transitionY, 15 * state.progress * center.height, 0, Math.PI * 2);
-    context.clip();
-    drawThemeBackground(context, challengeIndex, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex);
-    context.restore();
-  }
-  const cullRingsByTime = canCullLinesByTime();
-  for (const line of chart.lines) {
-    const info = getLineRenderInfo(line);
-    if (!info.hasNotes && line.judgeRingColor.length === 0) continue;
-    if (cullRingsByTime && !lineIsVisibleAt(info, currentSeconds)) continue;
-    drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
-  }
-  drawHitEffects(
-    context,
+  const showCanvasIndex = document.querySelector<HTMLInputElement>("#showCanvasIndex")?.checked ? "1" : "0";
+  const chartSpeed = document.querySelector<HTMLInputElement>("#chartSpeed")?.value ?? "";
+  const cacheKey = [
+    chartRevision,
     currentSeconds,
-    scale,
+    bounds.width,
+    bounds.height,
+    canvas.width,
+    canvas.height,
+    center.x,
+    center.y,
+    center.width,
+    center.height,
+    cameraX,
     cameraScale,
-    themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
-    activeTheme > 0,
-  );
-  drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
-  drawCombo(context, scale);
+    showCanvasIndex,
+    chartSpeed,
+  ].join("|");
+  const cacheable = audio.paused && hitEffects.length === 0;
+  const cacheHit = cacheable && previewCacheCanvas !== null && previewCacheKey === cacheKey;
+  context.save();
+  if (cacheHit && previewCacheCanvas) {
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(previewCacheCanvas, 0, 0);
+    context.restore();
+    context.translate(centerX, center.y);
+  } else {
+    context.clearRect(0, 0, bounds.width, bounds.height);
+    context.translate(centerX, center.y);
+    const activeTheme = state.active > 0 ? state.active : 0;
+    if (!state.transition) {
+      drawThemeBackground(context, activeTheme, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme);
+    }
+
+    if (state.transition && chart.challengeTimes) {
+      const transitionIndex = chart.challengeTimes.findIndex((challenge) => challenge === state.transition);
+      const challengeIndex = transitionIndex + 1;
+      const baseThemeIndex = challengeBaseTheme(transitionIndex);
+      // Draw the scene that remains visible outside the transition circle.
+      context.save();
+      context.beginPath();
+      context.rect(-center.width, 0, center.width * 2, center.height);
+      context.clip();
+      drawThemeBackground(context, baseThemeIndex, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex);
+      context.restore();
+      context.save();
+      context.beginPath();
+      const transitionY = state.entering ? center.height : 0;
+      context.arc(0, transitionY, 15 * state.progress * center.height, 0, Math.PI * 2);
+      context.clip();
+      drawThemeBackground(context, challengeIndex, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex);
+      context.restore();
+    }
+    const cullRingsByTime = canCullLinesByTime();
+    for (const line of chart.lines) {
+      const info = getLineRenderInfo(line);
+      if (!info.hasNotes && line.judgeRingColor.length === 0) continue;
+      if (cullRingsByTime && !lineIsVisibleAt(info, currentSeconds)) continue;
+      drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
+    }
+    drawHitEffects(
+      context,
+      currentSeconds,
+      scale,
+      cameraScale,
+      themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
+      activeTheme > 0,
+    );
+    drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
+    drawCombo(context, scale);
+    drawSideMasks(context, bounds.width, bounds.height - center.y, center.width);
+    if (cacheable) cachePreviewFrame(canvas, cacheKey);
+  }
   drawFps(context, scale);
-  drawSideMasks(context, bounds.width, bounds.height - center.y, center.width);
   drawEditOverlay(context, bounds.width, bounds.height - center.y, center.width);
   drawEditorObjects(context, currentSeconds, scale);
   drawEditorKeyFrames(context, currentSeconds, scale);
   drawEditorInteraction(context, currentSeconds, scale);
   context.restore();
+}
+
+function cachePreviewFrame(canvas: HTMLCanvasElement, key: string): void {
+  if (!previewCacheCanvas) {
+    previewCacheCanvas = document.createElement("canvas");
+    previewCacheContext = previewCacheCanvas.getContext("2d");
+  }
+  if (previewCacheCanvas.width !== canvas.width || previewCacheCanvas.height !== canvas.height) {
+    previewCacheCanvas.width = canvas.width;
+    previewCacheCanvas.height = canvas.height;
+    previewCacheContext = previewCacheCanvas.getContext("2d");
+  }
+  if (!previewCacheContext) return;
+  previewCacheContext.setTransform(1, 0, 0, 1, 0, 0);
+  previewCacheContext.clearRect(0, 0, previewCacheCanvas.width, previewCacheCanvas.height);
+  previewCacheContext.drawImage(canvas, 0, 0);
+  previewCacheKey = key;
 }
 
 function drawEditorInteraction(
