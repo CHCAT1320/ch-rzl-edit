@@ -37,7 +37,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | Windows | `windows-latest` | x64 | NSIS、MSI、便携版 ZIP |
 | Windows | `windows-latest` | arm64 | NSIS、MSI、便携版 ZIP |
-| macOS | `macos-13` | universal | DMG |
+| macOS | `macos-15-intel` | universal | DMG |
 | Linux | `ubuntu-22.04` | x64 | DEB、RPM、AppImage |
 | Linux | `ubuntu-24.04-arm` | arm64 | DEB、RPM、AppImage |
 
@@ -79,6 +79,26 @@ flowchart TD
 4. 等待矩阵构建和上传完成。
 
 `append` 不会修改已有 Release 的发布状态和说明，只上传/覆盖同名产物。`SHA256SUMS.txt` 会按本次全部产物重新生成。
+
+### 只构建缺失平台并复用已有产物
+
+`only` 可选择要构建的平台，`reuse_run_id` 可复用一次已有运行的全部 artifacts：
+
+```text
+only: windows-arm64,macos-universal,linux-arm64
+reuse_run_id: 47130763107
+```
+
+上例只构建三个缺失平台，并把该运行中已经生成的 Windows x64、Linux x64 产物一起汇总到 Release，不会重复构建已有平台。
+
+`only` 可选值：
+
+- `all`
+- `windows-x64`
+- `windows-arm64`
+- `macos-universal`
+- `linux-x64`
+- `linux-arm64`
 
 ## 产物命名
 

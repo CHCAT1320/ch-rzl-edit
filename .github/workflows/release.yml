@@ -19,6 +19,16 @@ on:
         options:
           - append
           - draft
+      only:
+        description: "all 或逗号分隔的平台：windows-x64,windows-arm64,macos-universal,linux-x64,linux-arm64"
+        required: false
+        default: all
+        type: string
+      reuse_run_id:
+        description: "可选：复用某个已有 run 的 artifacts，不重复构建"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -35,20 +45,28 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       mode: ${{ steps.meta.outputs.mode }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+      reuse_run_id: ${{ steps.meta.outputs.reuse_run_id }}
     steps:
-      - name: Resolve tag and mode
+      - name: Resolve tag, mode and matrix
         id: meta
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_ONLY: ${{ github.event.inputs.only }}
+          INPUT_REUSE_RUN_ID: ${{ github.event.inputs.reuse_run_id }}
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             tag="$INPUT_TAG"
             mode="$INPUT_MODE"
+            only="${INPUT_ONLY:-all}"
+            reuse_run_id="${INPUT_REUSE_RUN_ID:-}"
           else
             tag="${{ github.ref_name }}"
             mode="draft"
+            only="all"
+            reuse_run_id=""
           fi
           if [[ ! "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "无效标签：$tag"
@@ -58,42 +76,37 @@ jobs:
             echo "无效模式：$mode"
             exit 1
           fi
+          cat > /tmp/release-matrix.json <<'JSON'
+          {"include":[
+            {"key":"windows-x64","platform":"windows","arch":"x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis,msi"},
+            {"key":"windows-arm64","platform":"windows","arch":"arm64","os":"windows-latest","target":"aarch64-pc-windows-msvc","bundles":"nsis,msi"},
+            {"key":"macos-universal","platform":"macos","arch":"universal","os":"macos-15-intel","target":"universal-apple-darwin","bundles":"dmg"},
+            {"key":"linux-x64","platform":"linux","arch":"x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","bundles":"deb,rpm,appimage"},
+            {"key":"linux-arm64","platform":"linux","arch":"arm64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","bundles":"deb,rpm,appimage"}
+          ]}
+          JSON
+          if [[ "$only" != "all" && -n "$only" ]]; then
+            python3 -c 'import json,sys; data=json.load(open("/tmp/release-matrix.json")); keys={x.strip() for x in sys.argv[1].split(",") if x.strip()}; data["include"]=[x for x in data["include"] if x["key"] in keys]; print(json.dumps(data,separators=(",",":")))' "$only" > /tmp/release-matrix-filtered.json
+          else
+            cp /tmp/release-matrix.json /tmp/release-matrix-filtered.json
+          fi
+          if [[ "$(tr -d '\n ' < /tmp/release-matrix-filtered.json)" == '{"include":[]}' ]]; then
+            echo "没有匹配的构建平台：$only"
+            exit 1
+          fi
+          matrix="$(tr -d '\n' < /tmp/release-matrix-filtered.json)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "构建标签：$tag，模式：$mode"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "reuse_run_id=$reuse_run_id" >> "$GITHUB_OUTPUT"
+          echo "构建标签：$tag，模式：$mode，平台：$only，复用运行：$reuse_run_id"
 
   build:
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
     needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            arch: x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
-          - platform: windows
-            arch: arm64
-            os: windows-latest
-            target: aarch64-pc-windows-msvc
-            bundles: nsis,msi
-          - platform: macos
-            arch: universal
-            os: macos-13
-            target: universal-apple-darwin
-            bundles: dmg
-          - platform: linux
-            arch: x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb,rpm,appimage
-          - platform: linux
-            arch: arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            bundles: deb,rpm,appimage
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout tag
@@ -209,7 +222,17 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all build artifacts
+      - name: Download reused build artifacts
+        if: needs.prepare.outputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ch-rzl-edit-*
+          path: release-assets
+          merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download current build artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: ch-rzl-edit-*

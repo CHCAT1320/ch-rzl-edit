@@ -90,7 +90,7 @@ bun run release:tag v0.2.0   # 指定标签，需与版本号一致
 
 构建完成后到 GitHub Releases 检查草稿、补充发布说明并手动发布。完整流程图与顺序见 [发布与构建工作流](docs/guide/release.md)。
 
-**向已有 Release 追加产物**：在 Actions 中手动运行 **Release**，填写已有 tag 并选择 `append`；适用于给已发布版本补充新平台或重新上传产物。
+**向已有 Release 追加产物**：在 Actions 中手动运行 **Release**，填写已有 tag 并选择 `append`；适用于给已发布版本补充新平台或重新上传产物。可用 `only` 只构建缺失平台，并用 `reuse_run_id` 复用已有运行中的 artifacts，避免重复构建。
 
 ## 目录
 
