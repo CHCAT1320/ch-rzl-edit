@@ -83,8 +83,8 @@ bun run release:tag v0.2.0   # 指定标签，需与版本号一致
   - 首次使用需在仓库 **Settings → Pages → Build and deployment** 将 Source 设为 **GitHub Actions**。
   - base 会从 GitHub Pages 配置自动读取：项目站点为 `/<仓库名>/`，绑定自定义域名后为 `/`；如需强制覆盖，可设置仓库变量 `DOCS_BASE`。
 - **Release**：`.github/workflows/release.yml` 在推送 `v*` 或数字开头的 tag 时自动执行矩阵构建：
-  - Windows x64：NSIS、MSI、便携版 ZIP
-  - macOS x64 / arm64：DMG
+  - Windows x64 / arm64：NSIS、MSI、便携版 ZIP
+  - macOS universal（x64 + arm64）：DMG
   - Linux x64 / arm64：DEB、RPM、AppImage
   - 汇总全部产物、生成 `SHA256SUMS.txt`，并创建 **draft release** 上传产物。
 

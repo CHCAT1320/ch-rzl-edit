@@ -74,15 +74,15 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
-          - platform: macos
-            arch: x64
-            os: macos-14
-            target: x86_64-apple-darwin
-            bundles: dmg
-          - platform: macos
+          - platform: windows
             arch: arm64
-            os: macos-14
-            target: aarch64-apple-darwin
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            bundles: nsis,msi
+          - platform: macos
+            arch: universal
+            os: macos-13
+            target: universal-apple-darwin
             bundles: dmg
           - platform: linux
             arch: x64
@@ -113,8 +113,15 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+
+      - name: Add Rust targets
+        shell: bash
+        run: |
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
@@ -133,7 +140,8 @@ jobs:
             librsvg2-dev \
             libgtk-3-dev \
             patchelf \
-            rpm
+            rpm \
+            xdg-utils
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -153,13 +161,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out, $portable | Out-Null
           Copy-Item "$target\ch-rzl-edit.exe" "$portable\ch-rzl-edit.exe"
           Copy-Item "README.md" "$portable\README.md"
-          Compress-Archive -Path "$portable\*" -DestinationPath "$out\ch-rzl-edit_v${version}_windows-x64-portable.zip" -Force
+          Compress-Archive -Path "$portable\*" -DestinationPath "$out\ch-rzl-edit_v${version}_windows-${{ matrix.arch }}-portable.zip" -Force
           $setup = Get-ChildItem "$target\bundle\nsis\*.exe" | Select-Object -First 1
           $msi = Get-ChildItem "$target\bundle\msi\*.msi" | Select-Object -First 1
           if (-not $setup) { throw "NSIS installer not found" }
           if (-not $msi) { throw "MSI installer not found" }
-          Copy-Item $setup.FullName "$out\ch-rzl-edit_${version}_x64-setup.exe"
-          Copy-Item $msi.FullName "$out\ch-rzl-edit_${version}_x64_en-US.msi"
+          Copy-Item $setup.FullName "$out\ch-rzl-edit_${version}_${{ matrix.arch }}-setup.exe"
+          Copy-Item $msi.FullName "$out\ch-rzl-edit_${version}_${{ matrix.arch }}_en-US.msi"
           Get-ChildItem $out -File | Format-Table Name,Length
 
       - name: Collect macOS and Linux files

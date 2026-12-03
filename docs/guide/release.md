@@ -12,8 +12,8 @@ flowchart TD
   D --> E["Release workflow / prepare<br/>解析标签与模式"]
   E --> F["矩阵构建"]
   F --> F1["Windows x64<br/>NSIS / MSI / Portable"]
-  F --> F2["macOS x64<br/>DMG"]
-  F --> F3["macOS arm64<br/>DMG"]
+  F --> F2["Windows arm64<br/>NSIS / MSI / Portable"]
+  F --> F3["macOS universal<br/>DMG"]
   F --> F4["Linux x64<br/>DEB / RPM / AppImage"]
   F --> F5["Linux arm64<br/>DEB / RPM / AppImage"]
   F1 --> G["上传 workflow artifacts"]
@@ -36,8 +36,8 @@ flowchart TD
 | 平台 | Runner | CPU | 产物 |
 | --- | --- | --- | --- |
 | Windows | `windows-latest` | x64 | NSIS、MSI、便携版 ZIP |
-| macOS | `macos-14` | x64 | DMG |
-| macOS | `macos-14` | arm64 | DMG |
+| Windows | `windows-latest` | arm64 | NSIS、MSI、便携版 ZIP |
+| macOS | `macos-13` | universal | DMG |
 | Linux | `ubuntu-22.04` | x64 | DEB、RPM、AppImage |
 | Linux | `ubuntu-24.04-arm` | arm64 | DEB、RPM、AppImage |
 
@@ -82,8 +82,8 @@ flowchart TD
 
 ## 产物命名
 
-- Windows：`ch-rzl-edit_<version>_x64-setup.exe`、`ch-rzl-edit_<version>_x64_en-US.msi`、`ch-rzl-edit_v<version>_windows-x64-portable.zip`
-- macOS：`ch-rzl-edit_<version>_macos-x64.dmg`、`ch-rzl-edit_<version>_macos-arm64.dmg`
+- Windows：`ch-rzl-edit_<version>_<arch>-setup.exe`、`ch-rzl-edit_<version>_<arch>_en-US.msi`、`ch-rzl-edit_v<version>_windows-<arch>-portable.zip`
+- macOS：`ch-rzl-edit_<version>_macos-universal.dmg`
 - Linux：`ch-rzl-edit_<version>_linux-x64.deb` / `.rpm` / `.AppImage`
 - Linux arm64：`ch-rzl-edit_<version>_linux-arm64.deb` / `.rpm` / `.AppImage`
 
