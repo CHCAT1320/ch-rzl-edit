@@ -813,6 +813,48 @@ function drawScene(
   context.restore();
 }
 
+interface DigitAtlas {
+  key: string;
+  canvas: HTMLCanvasElement;
+  cellWidth: number;
+  cellHeight: number;
+  pixelRatio: number;
+}
+
+let digitAtlas: DigitAtlas | null = null;
+
+// The canvas numbers are soft-focused, but blurring them with `ctx.filter` on
+// every frame is far too slow (it allocates a filtered layer per draw). The
+// blurred glyphs are baked into a tiny atlas once per font size instead.
+function canvasIndexAtlas(fontSize: number, pixelRatio: number, blurPx: number): DigitAtlas {
+  const key = `${fontSize.toFixed(2)}|${pixelRatio.toFixed(2)}|${blurPx.toFixed(2)}`;
+  if (digitAtlas && digitAtlas.key === key) return digitAtlas;
+  const cellWidth = Math.ceil(fontSize * 0.72);
+  const cellHeight = Math.ceil(fontSize * 1.3);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(cellWidth * 10 * pixelRatio));
+  canvas.height = Math.max(1, Math.ceil(cellHeight * pixelRatio));
+  const atlas = canvas.getContext("2d");
+  if (atlas) {
+    atlas.scale(pixelRatio, pixelRatio);
+    atlas.font = `${fontSize}px ${MONO_FONT_STACK}`;
+    atlas.textAlign = "center";
+    atlas.textBaseline = "middle";
+    atlas.lineWidth = Math.max(1, 0.1 * fontSize);
+    atlas.fillStyle = "rgba(0, 0, 0, 0.9)";
+    atlas.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    atlas.filter = `blur(${blurPx}px)`;
+    for (let digit = 0; digit < 10; digit += 1) {
+      const centerX = cellWidth * digit + cellWidth / 2;
+      atlas.strokeText(String(digit), centerX, cellHeight / 2);
+      atlas.fillText(String(digit), centerX, cellHeight / 2);
+    }
+    atlas.filter = "none";
+  }
+  digitAtlas = { key, canvas, cellWidth, cellHeight, pixelRatio };
+  return digitAtlas;
+}
+
 function drawCanvasIndexes(
   context: CanvasRenderingContext2D,
   seconds: number,
@@ -828,23 +870,37 @@ function drawCanvasIndexes(
   const minY = fontSize * 0.6;
   const maxY = metrics.height - fontSize * 0.6;
   const rowGap = count > 1 ? Math.min(fontSize * 1.15, Math.max(0, maxY - minY) / (count - 1)) : 0;
+  const pixelRatio = context.getTransform().a || 1;
+  const atlas = canvasIndexAtlas(fontSize, pixelRatio, Math.max(0.8, 2.2 * viewportScale));
   context.save();
-  context.font = `${fontSize}px ${MONO_FONT_STACK}`;
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillStyle = "rgba(0, 0, 0, 0.9)";
-  context.strokeStyle = "rgba(255, 255, 255, 0.85)";
-  context.lineWidth = Math.max(1, 2 * viewportScale);
+  context.globalAlpha = 0.82;
   chart.canvasMoves.forEach((_, index) => {
     const canvas = canvasPosition(seconds, index);
     const x = (canvas.x + cameraX) * DESIGN_WIDTH * cameraScale * viewportScale;
     const baseY = Math.max(minY, Math.min(maxY, maxY - index * rowGap));
     const y = baseY + canvasYOffset(seconds, index) * metrics.width * cameraScale;
+    const text = String(index);
+    const sourceWidth = atlas.cellWidth * atlas.pixelRatio;
+    const sourceHeight = atlas.cellHeight * atlas.pixelRatio;
+    let offsetX = -(atlas.cellWidth * text.length) / 2;
     context.save();
     context.translate(x, y);
     context.rotate(canvasRotation(seconds, index));
-    context.strokeText(String(index), 0, 0);
-    context.fillText(String(index), 0, 0);
+    for (const character of text) {
+      const digit = Math.min(9, Math.max(0, character.charCodeAt(0) - 48));
+      context.drawImage(
+        atlas.canvas,
+        digit * sourceWidth,
+        0,
+        sourceWidth,
+        sourceHeight,
+        offsetX,
+        -atlas.cellHeight / 2,
+        atlas.cellWidth,
+        atlas.cellHeight,
+      );
+      offsetX += atlas.cellWidth;
+    }
     context.restore();
   });
   context.restore();

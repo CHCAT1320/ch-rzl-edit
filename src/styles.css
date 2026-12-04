@@ -21,6 +21,7 @@
   --border-strong: #ffffff;
   --border-input: #777777;
   --accent: #7fb8ff;
+  --icon-accent: #7fb3ea;
   --canvas-backdrop: rgb(128, 127, 127);
 }
 
@@ -44,6 +45,7 @@
   --border-strong: #8b939c;
   --border-input: #b9c0c8;
   --accent: #2f6fbf;
+  --icon-accent: #4a7ba7;
   --canvas-backdrop: #d8dde3;
 }
 
@@ -180,11 +182,29 @@ header {
   border-radius: 10px;
   background: var(--bg-tab);
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.15;
-  letter-spacing: 0.02em;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.railIcon {
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.railIconAccent {
+  fill: var(--icon-accent);
+  stroke: none;
+}
+
+.railIconAccentCircle {
+  fill: var(--icon-accent);
+  stroke: currentColor;
+  stroke-width: 1.75;
 }
 
 .dockTab:hover {

@@ -211,26 +211,44 @@ export function getEditingCanvasIndex(): number {
 
 const FROST_BLUR_PX = 6;
 
-// Frosted glass: snapshot the already-rendered frame at full resolution and
-// blur it with the native canvas filter. The snapshot is drawn slightly scaled
-// up so the blur's half-transparent border falls outside the canvas instead of
-// fading the edges.
-function frostRenderedChart(context: CanvasRenderingContext2D): void {
+// Frosted glass over the 9:16 stage only: the letterbox is a flat colour, so
+// blurring it just burns GPU time. Only the playfield rect is filtered, with a
+// margin so the blur's soft border never shows up inside the visible area.
+function frostRenderedChart(
+  context: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): void {
+  if (width <= 0 || height <= 0) return;
   const canvas = context.canvas;
-  const width = canvas.width;
-  const height = canvas.height;
-  if (!width || !height) return;
-  const zoom = 1 + (FROST_BLUR_PX * 4) / Math.min(width, height);
+  const matrix = context.getTransform();
+  const pixelRatio = matrix.a || 1;
+  const deviceX = matrix.a * left + matrix.c * top + matrix.e;
+  const deviceY = matrix.b * left + matrix.d * top + matrix.f;
+  const deviceWidth = width * pixelRatio;
+  const deviceHeight = height * pixelRatio;
+  const margin = FROST_BLUR_PX * 4 * pixelRatio;
+  const sourceX = deviceX - margin;
+  const sourceY = deviceY - margin;
+  const sourceWidth = deviceWidth + margin * 2;
+  const sourceHeight = deviceHeight + margin * 2;
   context.save();
+  context.beginPath();
+  context.rect(left, top, width, height);
+  context.clip();
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.filter = `blur(${FROST_BLUR_PX}px)`;
   // Browsers without canvas filters report "none" here; the tint alone is fine.
   if (context.filter !== "none") {
-    const drawWidth = width * zoom;
-    const drawHeight = height * zoom;
-    context.drawImage(canvas, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+    context.drawImage(
+      canvas,
+      sourceX, sourceY, sourceWidth, sourceHeight,
+      sourceX, sourceY, sourceWidth, sourceHeight,
+    );
   }
   context.restore();
 }
@@ -242,7 +260,7 @@ export function drawEditOverlay(
   playfieldWidth: number,
 ): void {
   if (!isEditMode()) return;
-  frostRenderedChart(context);
+  frostRenderedChart(context, -playfieldWidth / 2, 0, playfieldWidth, height);
   const canvas = context.canvas;
   context.save();
   context.setTransform(1, 0, 0, 1, 0, 0);

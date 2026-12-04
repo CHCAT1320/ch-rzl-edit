@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { ui } from "../uiSettings";
+import EditorIcon, { type EditorIconName } from "./EditorIcon.vue";
 
 interface TabDef {
   id: string;
   label: string;
+  icon: EditorIconName;
 }
 
 const tabs: TabDef[] = [
-  { id: "bpmPanel", label: "BPM" },
-  { id: "themePanel", label: "主题" },
-  { id: "riztimePanel", label: "Riztime" },
-  { id: "linePanel", label: "线条" },
-  { id: "objectPanel", label: "对象" },
+  { id: "bpmPanel", label: "BPM", icon: "bpm" },
+  { id: "themePanel", label: "主题", icon: "theme" },
+  { id: "riztimePanel", label: "Riztime", icon: "riztime" },
+  { id: "linePanel", label: "线条", icon: "line" },
+  { id: "objectPanel", label: "对象", icon: "object" },
 ];
 
 const activePanel = ref("bpmPanel");
@@ -49,9 +51,10 @@ watch(() => ui.layout, redrawSoon);
         :class="{ active: panelOpen && activePanel === tab.id }"
         type="button"
         :title="tab.label"
+        :aria-label="tab.label"
         @click="selectTab(tab.id)"
       >
-        <span>{{ tab.label }}</span>
+        <EditorIcon :name="tab.icon" />
       </button>
     </nav>
 
