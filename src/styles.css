@@ -87,6 +87,7 @@ header {
 }
 
 #editArea {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -111,8 +112,19 @@ header {
   min-height: 0;
 }
 
+/* Left layout: the dock floats above the canvas, so opening/closing a panel
+   never resizes or moves the 9:16 preview. */
 :root[data-layout="left"] #sideDock {
-  order: -1;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+}
+
+:root[data-layout="classic"] #sideDock {
+  position: static;
+  order: 1;
 }
 
 #editBoard {
@@ -134,6 +146,11 @@ header {
   width: 330px;
   border-left: none;
   border-right: 1px solid var(--border-strong);
+  box-shadow: 10px 0 26px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="light"][data-layout="left"] #editBoard {
+  box-shadow: 10px 0 26px rgba(15, 25, 40, 0.14);
 }
 
 :root[data-layout="classic"] #editBoard {
