@@ -45,8 +45,8 @@ y = 判定圈Y − (floorPosition − canvasFloor) × cameraScale × 流速系�
 - **Canvas 旋转**：以 Canvas X 位置、`y=0（判定线）+ Canvas Y 偏移` 为锚点，将 Canvas 内所有元素整体顺时针旋转。
 - Camera Y / 旋转只应用于谱面内容（线、音符、判定圈），不应用于打击特效、UI 和 Riztime 过渡遮罩。
 - 打击特效在音符经过全部变换后的实际位置生成，特效本身保持屏幕方向，不随 Camera 旋转。
-- 判定圈跟随对应线在当前位置的变换结果，因此会随 Camera 旋转、Y 偏移和 Canvas 变换移动。
-- Canvas 序号使用 Canvas X 位置，加上 Canvas Y 偏移，并旋转到与 Canvas 相同的角度；Camera 旋转和 Camera Y 不影响序号。
+- 判定圈的 X 跟随对应线在当前位置，Y 锚定在判定线 **74%** 处，再应用 Canvas/Camera 变换；不会因为稀疏线节点或 `speed=0` 的线性插值而上下漂移。
+- Canvas 序号使用 Canvas X 位置，加上 Canvas Y 偏移，并旋转到与 Canvas 相同的角度；Camera 缩放会移动序号的 X/Y，但字号保持不变；Camera 旋转和 Camera Y 不影响序号。
 
 ## 音符类型与颜色
 
@@ -78,7 +78,8 @@ lineColor.a = 255  → 结果 RGB = 线颜色 RGB，alpha = 节点 alpha
 
 ## 线条绘制
 
-- 每条线段被拆成 16 小段，每段使用投影中点的颜色填充。
+- 每条线段按时间采样 16 段；X 按 `easeType` 插值，Y 使用采样点的 `floorPosition`，因此变速段不会被错误地拉成首尾直线。
+- Canvas 流速为 0 的区间会正确收缩到判定线，不会继续按时间拉长。
 - 线段端点为平头（butt），避免半透明颜色在接缝处叠加变深。
 - 线首与线尾额外绘制使用精确节点颜色的圆帽；单点线与零长度线段绘制为圆点。
 

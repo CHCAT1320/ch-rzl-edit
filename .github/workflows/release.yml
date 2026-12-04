@@ -6,17 +6,113 @@ on:
       - "v*"
       - "[0-9]*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "要构建的标签，例如 v0.1.7"
+        required: true
+        type: string
+      mode:
+        description: "append：向现有 Release 追加产物；draft：不存在时创建草稿"
+        required: true
+        default: append
+        type: choice
+        options:
+          - append
+          - draft
+      only:
+        description: "all 或逗号分隔的平台：windows-x64,windows-arm64,macos-universal,linux-x64,linux-arm64"
+        required: false
+        default: all
+        type: string
+      reuse_run_id:
+        description: "可选：复用某个已有 run 的 artifacts，不重复构建"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  windows:
-    name: Build Windows packages
-    runs-on: windows-latest
+  prepare:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      mode: ${{ steps.meta.outputs.mode }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+      reuse_run_id: ${{ steps.meta.outputs.reuse_run_id }}
     steps:
-      - name: Checkout
+      - name: Resolve tag, mode and matrix
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_ONLY: ${{ github.event.inputs.only }}
+          INPUT_REUSE_RUN_ID: ${{ github.event.inputs.reuse_run_id }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="$INPUT_TAG"
+            mode="$INPUT_MODE"
+            only="${INPUT_ONLY:-all}"
+            reuse_run_id="${INPUT_REUSE_RUN_ID:-}"
+          else
+            tag="${{ github.ref_name }}"
+            mode="draft"
+            only="all"
+            reuse_run_id=""
+          fi
+          if [[ ! "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "无效标签：$tag"
+            exit 1
+          fi
+          if [[ "$mode" != "append" && "$mode" != "draft" ]]; then
+            echo "无效模式：$mode"
+            exit 1
+          fi
+          cat > /tmp/release-matrix.json <<'JSON'
+          {"include":[
+            {"key":"windows-x64","platform":"windows","arch":"x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis,msi"},
+            {"key":"windows-arm64","platform":"windows","arch":"arm64","os":"windows-latest","target":"aarch64-pc-windows-msvc","bundles":"nsis,msi"},
+            {"key":"macos-universal","platform":"macos","arch":"universal","os":"macos-15-intel","target":"universal-apple-darwin","bundles":"dmg"},
+            {"key":"linux-x64","platform":"linux","arch":"x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","bundles":"deb,rpm,appimage"},
+            {"key":"linux-arm64","platform":"linux","arch":"arm64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","bundles":"deb,rpm,appimage"}
+          ]}
+          JSON
+          if [[ "$only" != "all" && -n "$only" ]]; then
+            python3 -c 'import json,sys; data=json.load(open("/tmp/release-matrix.json")); keys={x.strip() for x in sys.argv[1].split(",") if x.strip()}; data["include"]=[x for x in data["include"] if x["key"] in keys]; print(json.dumps(data,separators=(",",":")))' "$only" > /tmp/release-matrix-filtered.json
+          else
+            cp /tmp/release-matrix.json /tmp/release-matrix-filtered.json
+          fi
+          if [[ "$(tr -d '\n ' < /tmp/release-matrix-filtered.json)" == '{"include":[]}' ]]; then
+            echo "没有匹配的构建平台：$only"
+            exit 1
+          fi
+          matrix="$(tr -d '\n' < /tmp/release-matrix-filtered.json)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "reuse_run_id=$reuse_run_id" >> "$GITHUB_OUTPUT"
+          echo "构建标签：$tag，模式：$mode，平台：$only，复用运行：$reuse_run_id"
+
+  build:
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout tag
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -31,50 +127,153 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Add Rust targets
+        shell: bash
+        run: |
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
+
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf \
+            rpm \
+            xdg-utils
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build Tauri app (NSIS + MSI)
-        run: bun run tauri build --bundles nsis,msi
+      - name: Build Tauri app
+        run: bun run tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
-      - name: Collect release files
+      - name: Collect Windows files
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $version = $tag.TrimStart("v")
           $out = "artifacts"
-          New-Item -ItemType Directory -Force -Path "$out\portable" | Out-Null
-          Copy-Item "src-tauri\target\release\ch-rzl-edit.exe" "$out\portable\ch-rzl-edit.exe"
-          Copy-Item "README.md" "$out\portable\README.md"
-          Compress-Archive -Path "$out\portable\*" -DestinationPath "$out\ch-rzl-edit_${tag}_windows-x64-portable.zip" -Force
-          Copy-Item "src-tauri\target\release\bundle\nsis\*.exe" "$out\"
-          Copy-Item "src-tauri\target\release\bundle\msi\*.msi" "$out\"
-          Get-ChildItem $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash *$($_.Name)"
-          } | Set-Content "$out\SHA256SUMS.txt"
+          $target = "src-tauri\target\${{ matrix.target }}\release"
+          $portable = Join-Path $env:RUNNER_TEMP "portable"
+          New-Item -ItemType Directory -Force -Path $out, $portable | Out-Null
+          Copy-Item "$target\ch-rzl-edit.exe" "$portable\ch-rzl-edit.exe"
+          Copy-Item "README.md" "$portable\README.md"
+          Compress-Archive -Path "$portable\*" -DestinationPath "$out\ch-rzl-edit_v${version}_windows-${{ matrix.arch }}-portable.zip" -Force
+          $setup = Get-ChildItem "$target\bundle\nsis\*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem "$target\bundle\msi\*.msi" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer not found" }
+          if (-not $msi) { throw "MSI installer not found" }
+          Copy-Item $setup.FullName "$out\ch-rzl-edit_${version}_${{ matrix.arch }}-setup.exe"
+          Copy-Item $msi.FullName "$out\ch-rzl-edit_${version}_${{ matrix.arch }}_en-US.msi"
           Get-ChildItem $out -File | Format-Table Name,Length
+
+      - name: Collect macOS and Linux files
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          version="${tag#v}"
+          out="artifacts"
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          mkdir -p "$out"
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            dmg="$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
+            if [[ -z "$dmg" ]]; then echo "DMG not found"; exit 1; fi
+            cp "$dmg" "$out/ch-rzl-edit_${version}_macos-${{ matrix.arch }}.dmg"
+          else
+            deb="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
+            rpm="$(find "$bundle/rpm" -maxdepth 1 -name '*.rpm' -print -quit)"
+            appimage="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+            if [[ -z "$deb" ]]; then echo "DEB not found"; exit 1; fi
+            if [[ -z "$rpm" ]]; then echo "RPM not found"; exit 1; fi
+            if [[ -z "$appimage" ]]; then echo "AppImage not found"; exit 1; fi
+            cp "$deb" "$out/ch-rzl-edit_${version}_linux-${{ matrix.arch }}.deb"
+            cp "$rpm" "$out/ch-rzl-edit_${version}_linux-${{ matrix.arch }}.rpm"
+            cp "$appimage" "$out/ch-rzl-edit_${version}_linux-${{ matrix.arch }}.AppImage"
+          fi
+          ls -lh "$out"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ch-rzl-edit-windows-x64
+          name: ch-rzl-edit-${{ matrix.platform }}-${{ matrix.arch }}
           path: artifacts/*
           if-no-files-found: error
 
-      - name: Create draft release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+  release:
+    name: Aggregate draft release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download reused build artifacts
+        if: needs.prepare.outputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ch-rzl-edit ${{ github.ref_name }}
-          draft: true
-          prerelease: false
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: artifacts/*
+          pattern: ch-rzl-edit-*
+          path: release-assets
+          merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Download current build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ch-rzl-edit-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find . -maxdepth 1 -type f -printf '%f\n' | sort | while IFS= read -r file; do
+            sha256sum "$file"
+          done > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create draft if needed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，保留当前发布状态"
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --title "ch-rzl-edit $TAG" \
+              --generate-notes \
+              --verify-tag
+          fi
+
+      - name: Upload all assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | [.name, .size, .state] | @tsv'

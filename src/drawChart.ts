@@ -2,7 +2,7 @@ import { calculateCenterSize, MONO_FONT_STACK } from "./canvas";
 import { editorCanvasTransform, getEditorVisualState } from "./chartEditor";
 import { drawEditOverlay, getEditingCanvasIndex, getEditTimeY, getEditorXOffset, isEditMode } from "./editMode";
 import { playHitSound } from "./hitSound";
-import { getPlaybackSeconds } from "./playback";
+import { getPlaybackSeconds, isPlaying } from "./playback";
 
 interface ChartColor {
   r?: number;
@@ -86,6 +86,16 @@ interface Point {
   y: number;
 }
 
+interface LineRenderInfo {
+  minSeconds: number;
+  maxSeconds: number;
+  hasNotes: boolean;
+  canvasIndexes: Set<number>;
+  floorCanvasIndex: number | null;
+  minFloor: number;
+  maxFloor: number;
+}
+
 const DESIGN_WIDTH = 720;
 const DESIGN_HEIGHT = 1280;
 
@@ -121,8 +131,14 @@ let displayedFps = 0;
 const tickSecondsCache = new Map<number, number>();
 let renderCacheSecond = Number.NaN;
 const canvasPositionCache = new Map<number, Point>();
+const lineRenderInfoCache = new Map<Line, LineRenderInfo>();
+let colorTimeCache = new WeakMap<ColorPoint[], number[]>();
 let renderSurfaceWidth = DESIGN_WIDTH;
 let renderSurfaceHeight = DESIGN_HEIGHT;
+let chartRevision = 0;
+let previewCacheCanvas: HTMLCanvasElement | null = null;
+let previewCacheContext: CanvasRenderingContext2D | null = null;
+let previewCacheKey = "";
 
 interface HitEffect {
   x: number;
@@ -161,25 +177,43 @@ function mixColor(base: ChartColor, overlay: ChartColor | undefined): ChartColor
   };
 }
 
+function colorTimes(points: ColorPoint[]): number[] {
+  const cached = colorTimeCache.get(points);
+  if (cached) return cached;
+  const times = points.map((point) => tickToSeconds(point.time));
+  colorTimeCache.set(points, times);
+  return times;
+}
+
 function currentColor(seconds: number, points: ColorPoint[]): ChartColor | undefined {
   if (points.length === 0) return undefined;
-  let current = points[0].startColor;
-  for (let index = 0; index < points.length; index += 1) {
-    const point = points[index];
-    const start = tickToSeconds(point.time);
-    const end = index + 1 < points.length ? tickToSeconds(points[index + 1].time) : Number.POSITIVE_INFINITY;
-    if (seconds > end) continue;
-    if (seconds < start) break;
-    const ratio = Number.isFinite(end) ? (seconds - start) / (end - start || 1) : 0;
-    current = {
-      r: number(point.startColor.r) + (number(point.endColor.r) - number(point.startColor.r)) * ratio,
-      g: number(point.startColor.g) + (number(point.endColor.g) - number(point.startColor.g)) * ratio,
-      b: number(point.startColor.b) + (number(point.endColor.b) - number(point.startColor.b)) * ratio,
-      a: number(point.startColor.a, 255) + (number(point.endColor.a, 255) - number(point.startColor.a, 255)) * ratio,
-    };
-    break;
+  const times = colorTimes(points);
+  if (seconds < times[0]) return points[0].startColor;
+
+  let left = 0;
+  let right = times.length - 1;
+  let index = 0;
+  while (left <= right) {
+    const middle = Math.floor((left + right) / 2);
+    if (times[middle] <= seconds) {
+      index = middle;
+      left = middle + 1;
+    } else {
+      right = middle - 1;
+    }
   }
-  return current;
+
+  const point = points[index];
+  if (index + 1 >= points.length) return point.startColor;
+  const start = times[index];
+  const end = times[index + 1];
+  const ratio = (seconds - start) / (end - start || 1);
+  return {
+    r: number(point.startColor.r) + (number(point.endColor.r) - number(point.startColor.r)) * ratio,
+    g: number(point.startColor.g) + (number(point.endColor.g) - number(point.startColor.g)) * ratio,
+    b: number(point.startColor.b) + (number(point.endColor.b) - number(point.startColor.b)) * ratio,
+    a: number(point.startColor.a, 255) + (number(point.endColor.a, 255) - number(point.startColor.a, 255)) * ratio,
+  };
 }
 
 function themeState(seconds: number): { active: number; transition: ChallengeTime | null; progress: number; entering: boolean } {
@@ -326,6 +360,84 @@ function currentCanvasY(seconds: number, index: number): number {
   return number(point.floorPosition) + (seconds - tickToSeconds(point.time)) * number(point.value);
 }
 
+function getLineRenderInfo(line: Line): LineRenderInfo {
+  const cached = lineRenderInfoCache.get(line);
+  if (cached) return cached;
+  let minSeconds = Number.POSITIVE_INFINITY;
+  let maxSeconds = Number.NEGATIVE_INFINITY;
+  let minTick = Number.POSITIVE_INFINITY;
+  let maxTick = Number.NEGATIVE_INFINITY;
+  let minFloor = Number.POSITIVE_INFINITY;
+  let maxFloor = Number.NEGATIVE_INFINITY;
+  const canvasIndexes = new Set<number>();
+  for (const point of line.linePoints) {
+    const seconds = tickToSeconds(point.time);
+    if (seconds < minSeconds) minSeconds = seconds;
+    if (seconds > maxSeconds) maxSeconds = seconds;
+    if (point.time < minTick) minTick = point.time;
+    if (point.time > maxTick) maxTick = point.time;
+    const floor = number(point.floorPosition);
+    if (floor < minFloor) minFloor = floor;
+    if (floor > maxFloor) maxFloor = floor;
+    canvasIndexes.add(point.canvasIndex);
+  }
+  const floorCanvasIndex = canvasIndexes.size === 1 ? [...canvasIndexes][0] : null;
+  if (floorCanvasIndex !== null) {
+    const speedPoints = chart?.canvasMoves[floorCanvasIndex]?.speedKeyPoints ?? [];
+    for (const point of speedPoints) {
+      if (point.time < minTick || point.time > maxTick) continue;
+      const floor = number(point.floorPosition);
+      if (floor < minFloor) minFloor = floor;
+      if (floor > maxFloor) maxFloor = floor;
+    }
+  }
+  const info = {
+    minSeconds,
+    maxSeconds,
+    hasNotes: line.notes.length > 0,
+    canvasIndexes,
+    floorCanvasIndex,
+    minFloor,
+    maxFloor,
+  };
+  lineRenderInfoCache.set(line, info);
+  return info;
+}
+
+function canCullLinesByTime(): boolean {
+  return chart !== null;
+}
+
+function canCullLinesByFloor(seconds: number, viewportScale: number): boolean {
+  if (!chart) return false;
+  if (cameraRotationRadians(seconds) !== 0 || cameraYOffset(seconds, viewportScale) !== 0) return false;
+  for (let index = 0; index < chart.canvasMoves.length; index += 1) {
+    if (canvasRotation(seconds, index) !== 0 || canvasYOffset(seconds, index) !== 0) return false;
+  }
+  return true;
+}
+
+function lineIsVisibleAt(info: LineRenderInfo, seconds: number): boolean {
+  const margin = 4;
+  return seconds >= info.minSeconds - margin && seconds <= info.maxSeconds + margin;
+}
+
+function lineIsVisibleByFloor(
+  info: LineRenderInfo,
+  seconds: number,
+  viewportScale: number,
+  cameraScale: number,
+): boolean {
+  if (info.floorCanvasIndex === null) return true;
+  const canvasFloor = canvasPosition(seconds, info.floorCanvasIndex).y;
+  const metrics = renderMetrics(viewportScale);
+  const scale = cameraScale * speedRatio() * metrics.height;
+  const top = metrics.ringY - (info.maxFloor - canvasFloor) * scale;
+  const bottom = metrics.ringY - (info.minFloor - canvasFloor) * scale;
+  const margin = renderSurfaceHeight;
+  return bottom >= -margin && top <= renderSurfaceHeight + margin;
+}
+
 function findLinePointCanvasIndex(linePoints: LinePoint[], tick: number): number {
   if (linePoints.length === 0) return 0;
 
@@ -414,6 +526,8 @@ function recalculateBpmShiftPositions(): void {
 
 function sortChartData(): void {
   if (!chart) return;
+  lineRenderInfoCache.clear();
+  colorTimeCache = new WeakMap();
   const byTime = (left: { time: number }, right: { time: number }) => left.time - right.time;
   if (!chart.bpmShifts) chart.bpmShifts = [];
   chart.bpmShifts.sort(byTime);
@@ -684,10 +798,14 @@ function drawScene(
   const noteColor = color(themeColor(themeIndex, 1, { r: 255, g: 255, b: 255, a: 255 }));
   context.save();
   applyCameraTransform(context, currentSeconds, viewportScale, cameraScale);
+  const cullLines = canCullLinesByFloor(currentSeconds, viewportScale);
   for (const line of chart?.lines ?? []) {
+    const info = getLineRenderInfo(line);
+    if (cullLines && !lineIsVisibleByFloor(info, currentSeconds, viewportScale, cameraScale)) continue;
     drawLine(context, line, currentSeconds, viewportScale, cameraScale, cameraX, skipCanvas);
   }
   for (const line of chart?.lines ?? []) {
+    if (line.notes.length === 0) continue;
     for (const note of line.notes) {
       drawNote(context, line, note, currentSeconds, viewportScale, cameraScale, cameraX, noteColor, skipCanvas);
     }
@@ -705,7 +823,7 @@ function drawCanvasIndexes(
   if (!chart) return;
   if (!document.querySelector<HTMLInputElement>("#showCanvasIndex")?.checked) return;
   const metrics = renderMetrics(viewportScale);
-  const fontSize = Math.max(12, 70 * Math.max(cameraScale, 0.25) * viewportScale);
+  const fontSize = Math.max(12, 70 * viewportScale);
   const count = chart.canvasMoves.length;
   const minY = fontSize * 0.6;
   const maxY = metrics.height - fontSize * 0.6;
@@ -744,6 +862,7 @@ function drawEditorObjects(
   const selectedPoints = new Set(state.selectedItems.flatMap((item) => item.point ? [item.point] : []));
   const selectedNotes = new Set(state.selectedItems.flatMap((item) => item.note ? [item.note] : []));
   context.save();
+  const cullByTime = canCullLinesByTime();
   const editorPosition = (point: LinePoint): Point => editorCanvasTransform(
     {
       x: (point.xPosition + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
@@ -755,7 +874,9 @@ function drawEditorObjects(
   );
   for (const line of state.chart.lines) {
     const points = line.linePoints;
-    if (!points.some((point) => point.canvasIndex === state.canvasIndex)) continue;
+    const info = getLineRenderInfo(line);
+    if (!info.canvasIndexes.has(state.canvasIndex)) continue;
+    if (cullByTime && !lineIsVisibleAt(info, seconds)) continue;
 
     const selectedLine = state.selected?.line === line;
     const visiblePoints = points.map(editorPosition);
@@ -832,12 +953,13 @@ function drawEditorObjects(
       if (noteCanvas !== state.canvasIndex && holdCanvas !== state.canvasIndex) continue;
       const noteX = lineXAtEditorTime(line, note.time);
       if (noteX === null) continue;
-      const noteY = getEditTimeY(tickToSeconds(note.time), seconds, DESIGN_HEIGHT * viewportScale);
-      const headRaw = { x: (noteX + getEditorXOffset()) * DESIGN_WIDTH * viewportScale, y: noteY };
+      const headRaw = {
+        x: (noteX + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
+        y: getEditTimeY(tickToSeconds(note.time), seconds, DESIGN_HEIGHT * viewportScale),
+      };
       const head = editorCanvasTransform(headRaw, noteCanvas, seconds, viewportScale);
       const selectedNote = selectedNotes.has(note);
-      // Keep the same base geometry as preview mode. Selection only adds a
-      // highlight ring; it must not change the note's actual size.
+      // Selection only adds a highlight ring; it must not change the note size.
       const noteSize = 2 * viewportScale;
       const radius = note.type === 1 ? 9 * noteSize : 10 * noteSize;
       const fill = selectedNote ? "#ffeb3b" : note.type === 0 ? noteColor : note.type === 1 ? "#ffffff" : noteColor;
@@ -846,8 +968,15 @@ function drawEditorObjects(
       context.lineWidth = Math.max(1, 6 * viewportScale);
       const holdInfo = note.otherInformations;
       if (note.type === 2 && holdInfo && holdInfo.length >= 1) {
-        const tailY = getEditTimeY(tickToSeconds(holdInfo[0]), seconds, DESIGN_HEIGHT * viewportScale);
-        const tail = editorCanvasTransform({ x: headRaw.x, y: tailY }, noteCanvas, seconds, viewportScale);
+        const tail = editorCanvasTransform(
+          {
+            x: headRaw.x,
+            y: getEditTimeY(tickToSeconds(holdInfo[0]), seconds, DESIGN_HEIGHT * viewportScale),
+          },
+          noteCanvas,
+          seconds,
+          viewportScale,
+        );
         const dx = tail.x - head.x;
         const dy = tail.y - head.y;
         const holdLength = Math.hypot(dx, dy);
@@ -869,15 +998,15 @@ function drawEditorObjects(
           context.moveTo(10 * noteSize, 0);
           context.lineTo(10 * noteSize, holdLength);
           context.stroke();
-          context.fillStyle = "#ffffff";
-          context.beginPath();
-          context.arc(0, 0, 10 * noteSize, 0, Math.PI * 2);
-          context.fill();
-          context.strokeStyle = "#000000";
-          context.lineWidth = Math.max(1, 8 * noteSize);
-          context.stroke();
           context.restore();
         }
+        context.fillStyle = "#ffffff";
+        context.beginPath();
+        context.arc(head.x, head.y, 10 * noteSize, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = "#000000";
+        context.lineWidth = Math.max(1, 8 * noteSize);
+        context.stroke();
         continue;
       }
       context.beginPath();
@@ -899,15 +1028,16 @@ function drawEditorObjects(
 function lineXAtEditorTime(line: { linePoints: LinePoint[] }, time: number): number | null {
   const points = line.linePoints;
   if (points.length === 0 || time < points[0].time || time > points[points.length - 1].time) return null;
-  for (let index = 1; index < points.length; index += 1) {
-    const start = points[index - 1];
-    const end = points[index];
-    if (time <= end.time) {
-      const ratio = (time - start.time) / (end.time - start.time || 1);
-      return start.xPosition + (end.xPosition - start.xPosition) * ease(start.easeType, ratio);
-    }
+  let startIndex = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    if (points[index].time <= time) startIndex = index;
+    else break;
   }
-  return points[points.length - 1].xPosition;
+  const start = points[startIndex];
+  const end = points[startIndex + 1];
+  if (!end) return start.xPosition;
+  const ratio = (time - start.time) / (end.time - start.time || 1);
+  return start.xPosition + (end.xPosition - start.xPosition) * ease(start.easeType, ratio);
 }
 
 function drawEditorKeyFrames(
@@ -1024,7 +1154,7 @@ function drawStageEdges(
   context.fillRect(right, start, barWidth, length);
 }
 
-function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, skipCanvas: number | null = null): void {
+function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, skipCanvas: number | null = null, cullSegments = false): void {
   if (line.linePoints.length === 0) return;
   if (skipCanvas !== null && line.linePoints.length === 1 && line.linePoints[0].canvasIndex === skipCanvas) return;
   const lineColor = currentColor(seconds, line.lineColor);
@@ -1044,8 +1174,44 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     // The editing layer draws this canvas' segments again on top; drawing them
     // here too would double the anti-aliased edges and make them look fuzzy.
     if (skipCanvas !== null && (start.canvasIndex === skipCanvas || end.canvasIndex === skipCanvas)) continue;
-    const p0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
-    const p1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+    const move = chart?.canvasMoves[start.canvasIndex];
+    const startTime = tickToSeconds(start.time);
+    const endTime = tickToSeconds(end.time);
+    const endpoint0 = pointPosition(start, seconds, viewportScale, cameraScale, cameraX);
+    const endpoint1 = pointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+    if (cullSegments) {
+      const screen0 = cameraTransformPoint(endpoint0, seconds, viewportScale, cameraScale);
+      const screen1 = cameraTransformPoint(endpoint1, seconds, viewportScale, cameraScale);
+      const margin = renderSurfaceHeight;
+      if (
+        (screen0.y < -margin && screen1.y < -margin) ||
+        (screen0.y > renderSurfaceHeight + margin && screen1.y > renderSurfaceHeight + margin)
+      ) continue;
+    }
+    const path: Point[] = [];
+    if (move && start.canvasIndex === end.canvasIndex && move.speedKeyPoints.length > 0) {
+      const rawStart = rawPointPosition(start, seconds, viewportScale, cameraScale, cameraX);
+      const rawEnd = rawPointPosition(end, seconds, viewportScale, cameraScale, cameraX);
+      const metrics = renderMetrics(viewportScale);
+      const canvasY = currentCanvasY(seconds, start.canvasIndex);
+      for (let part = 0; part <= 16; part += 1) {
+        const ratio = part / 16;
+        const sampleSeconds = startTime + (endTime - startTime) * ratio;
+        const floor = speedFloor(sampleSeconds, move.speedKeyPoints);
+        const x = rawStart.x + (rawEnd.x - rawStart.x) * ease(start.easeType, ratio);
+        const y = metrics.ringY - (floor - canvasY) * cameraScale * speedRatio() * metrics.height;
+        path.push(canvasTransformPoint({ x, y }, seconds, start.canvasIndex, viewportScale, cameraScale, cameraX));
+      }
+    } else {
+      const dx = endpoint1.x - endpoint0.x;
+      const dy = endpoint1.y - endpoint0.y;
+      for (let part = 0; part <= 16; part += 1) {
+        const ratio = part / 16;
+        path.push({ x: endpoint0.x + dx * ease(start.easeType, ratio), y: endpoint0.y + dy * ratio });
+      }
+    }
+    const p0 = path[0];
+    const p1 = path[path.length - 1];
     if (!segmentIntersectsScreen(
       cameraTransformPoint(p0, seconds, viewportScale, cameraScale),
       cameraTransformPoint(p1, seconds, viewportScale, cameraScale),
@@ -1054,9 +1220,7 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     )) continue;
     const startColor = pointColors[index];
     const endColor = pointColors[index + 1];
-    const dx = p1.x - p0.x;
-    const dy = p1.y - p0.y;
-    const lengthSq = dx * dx + dy * dy;
+    const lengthSq = (p1.x - p0.x) ** 2 + (p1.y - p0.y) ** 2;
     if (lengthSq <= 1e-12) {
       fillCircle(p0.x, p0.y, Math.max(1, 3 * viewportScale), startColor);
       continue;
@@ -1067,12 +1231,9 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
     context.strokeStyle = gradient;
     context.lineJoin = "round";
     context.beginPath();
-    for (let part = 0; part <= 16; part += 1) {
-      const ratio = part / 16;
-      const x = p0.x + dx * ease(start.easeType, ratio);
-      const y = p0.y + dy * ratio;
-      if (part === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
+    for (const point of path) {
+      if (point === p0) context.moveTo(point.x, point.y);
+      else context.lineTo(point.x, point.y);
     }
     context.stroke();
   }
@@ -1080,7 +1241,7 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
   if (line.linePoints.length === 1) {
     const point = line.linePoints[0];
     const position = pointPosition(point, seconds, viewportScale, cameraScale, cameraX);
-    fillCircle(position.x, position.y, Math.max(1, 10 * viewportScale), pointColors[0]);
+    fillCircle(position.x, position.y, Math.max(1, 3 * viewportScale), pointColors[0]);
   }
 }
 
@@ -1093,17 +1254,20 @@ function drawJudgeRings(context: CanvasRenderingContext2D, line: Line, currentSe
   const endTime = tickToSeconds(end.time);
   if (currentSeconds < startTime || currentSeconds > endTime) return;
   const ratio = (currentSeconds - startTime) / (endTime - startTime || 1);
-  const startPosition = pointPosition(start, currentSeconds, viewportScale, cameraScale, cameraX);
-  const endPosition = pointPosition(end, currentSeconds, viewportScale, cameraScale, cameraX);
-  const position = cameraTransformPoint(
+  const rawStart = rawPointPosition(start, currentSeconds, viewportScale, cameraScale, cameraX);
+  const rawEnd = rawPointPosition(end, currentSeconds, viewportScale, cameraScale, cameraX);
+  const ringStart = canvasTransformPoint(
     {
-      x: startPosition.x + (endPosition.x - startPosition.x) * ease(start.easeType, ratio),
-      y: startPosition.y + (endPosition.y - startPosition.y) * ratio,
+      x: rawStart.x + (rawEnd.x - rawStart.x) * ease(start.easeType, ratio),
+      y: renderMetrics(viewportScale).ringY,
     },
     currentSeconds,
+    start.canvasIndex,
     viewportScale,
     cameraScale,
+    cameraX,
   );
+  const position = cameraTransformPoint(ringStart, currentSeconds, viewportScale, cameraScale);
   const x = position.x;
   const judgeY = position.y;
   const ringRadius = Math.max(1, 30 * cameraScale * viewportScale);
@@ -1186,7 +1350,16 @@ function drawNote(context: CanvasRenderingContext2D, line: Line, note: Note, sec
     const dx = tail.x - head.x;
     const dy = tail.y - head.y;
     const holdLength = Math.hypot(dx, dy);
-    if (holdLength <= 0.0001) return;
+    if (holdLength <= 0.0001) {
+      context.fillStyle = "#ffffff";
+      context.beginPath();
+      context.arc(head.x, head.y, 10 * noteSize, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = "#000000";
+      context.lineWidth = Math.max(1, 8 * noteSize);
+      context.stroke();
+      return;
+    }
     const angle = Math.atan2(-dx, dy);
     const noteRgb = noteColor.match(/rgba?\(([^)]+)\)/)?.[1].split(",").map(Number) ?? [255, 255, 255, 1];
     context.save();
@@ -1322,6 +1495,8 @@ function seconds(): number {
 
 export function setChart(value: unknown): void {
   chart = value as Chart;
+  chartRevision += 1;
+  previewCacheKey = "";
   tickSecondsCache.clear();
   canvasPositionCache.clear();
   renderCacheSecond = Number.NaN;
@@ -1332,6 +1507,8 @@ export function setChart(value: unknown): void {
 
 export function refreshChart(): void {
   if (!chart) return;
+  chartRevision += 1;
+  previewCacheKey = "";
   tickSecondsCache.clear();
   canvasPositionCache.clear();
   renderCacheSecond = Number.NaN;
@@ -1397,56 +1574,93 @@ export function drawChart(): void {
     lastAudioTime = currentSeconds;
     hitEffects = [];
   }
-  context.save();
-  context.clearRect(0, 0, bounds.width, bounds.height);
-  context.translate(centerX, center.y);
   const activeTheme = state.active > 0 ? state.active : 0;
   const editingCanvas = isEditMode() ? getEditingCanvasIndex() : null;
   const transitionIndex = state.transition ? chart.challengeTimes?.indexOf(state.transition) ?? -1 : -1;
-  drawStageBackground(
-    context,
-    transitionIndex >= 0 ? challengeBaseTheme(transitionIndex) : activeTheme,
+  const showCanvasIndex = document.querySelector<HTMLInputElement>("#showCanvasIndex")?.checked ? "1" : "0";
+  const chartSpeed = document.querySelector<HTMLInputElement>("#chartSpeed")?.value ?? "";
+  const cacheKey = [
+    chartRevision,
+    currentSeconds,
     bounds.width,
     bounds.height,
-    -center.y,
-  );
-  if (!state.transition) {
-    drawThemeBackground(context, activeTheme, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme, editingCanvas);
-  }
-
-  if (state.transition && chart.challengeTimes) {
-    const challengeIndex = transitionIndex + 1;
-    const baseThemeIndex = challengeBaseTheme(transitionIndex);
-    // Draw the scene that remains visible outside the transition circle.
-    context.save();
-    context.beginPath();
-    context.rect(-center.width, 0, center.width * 2, center.height);
-    context.clip();
-    drawThemeBackground(context, baseThemeIndex, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex, editingCanvas);
-    context.restore();
-    context.save();
-    context.beginPath();
-    const transitionY = state.entering ? center.height : 0;
-    context.arc(0, transitionY, 15 * state.progress * center.height, 0, Math.PI * 2);
-    context.clip();
-    drawThemeBackground(context, challengeIndex, center.width, center.height);
-    drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex, editingCanvas);
-    context.restore();
-  }
-  for (const line of chart.lines) {
-    drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
-  }
-  drawHitEffects(
-    context,
-    currentSeconds,
-    scale,
+    canvas.width,
+    canvas.height,
+    center.x,
+    center.y,
+    center.width,
+    center.height,
+    cameraX,
     cameraScale,
-    themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
-    activeTheme > 0,
-  );
-  drawCombo(context, scale);
+    showCanvasIndex,
+    chartSpeed,
+    // The editing layer hides the selected canvas from the preview, so the
+    // cached frame must be invalidated when the edited canvas changes.
+    editingCanvas ?? -1,
+  ].join("|");
+  const cacheable = !isPlaying() && hitEffects.length === 0;
+  const cacheHit = cacheable && previewCacheCanvas !== null && previewCacheKey === cacheKey;
+  context.save();
+  if (cacheHit && previewCacheCanvas) {
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(previewCacheCanvas, 0, 0);
+    context.restore();
+    context.translate(centerX, center.y);
+  } else {
+    context.clearRect(0, 0, bounds.width, bounds.height);
+    context.translate(centerX, center.y);
+    drawStageBackground(
+      context,
+      transitionIndex >= 0 ? challengeBaseTheme(transitionIndex) : activeTheme,
+      bounds.width,
+      bounds.height,
+      -center.y,
+    );
+    if (!state.transition) {
+      drawThemeBackground(context, activeTheme, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme, editingCanvas);
+    }
+
+    if (state.transition && chart.challengeTimes) {
+      const challengeIndex = transitionIndex + 1;
+      const baseThemeIndex = challengeBaseTheme(transitionIndex);
+      // Draw the scene that remains visible outside the transition circle.
+      context.save();
+      context.beginPath();
+      context.rect(-center.width, 0, center.width * 2, center.height);
+      context.clip();
+      drawThemeBackground(context, baseThemeIndex, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex, editingCanvas);
+      context.restore();
+      context.save();
+      context.beginPath();
+      const transitionY = state.entering ? center.height : 0;
+      context.arc(0, transitionY, 15 * state.progress * center.height, 0, Math.PI * 2);
+      context.clip();
+      drawThemeBackground(context, challengeIndex, center.width, center.height);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex, editingCanvas);
+      context.restore();
+    }
+    const cullRingsByTime = canCullLinesByTime();
+    for (const line of chart.lines) {
+      const info = getLineRenderInfo(line);
+      if (!info.hasNotes && line.judgeRingColor.length === 0) continue;
+      if (cullRingsByTime && !lineIsVisibleAt(info, currentSeconds)) continue;
+      drawJudgeRings(context, line, currentSeconds, scale, cameraScale, cameraX);
+    }
+    drawHitEffects(
+      context,
+      currentSeconds,
+      scale,
+      cameraScale,
+      themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
+      activeTheme > 0,
+    );
+    drawCombo(context, scale);
+    if (cacheable) cachePreviewFrame(canvas, cacheKey);
+  }
   drawEditOverlay(context, bounds.width, bounds.height - center.y, center.width);
   // Editor HUD stays crisp: it must not be swallowed by the frosted backdrop.
   drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
@@ -1456,6 +1670,23 @@ export function drawChart(): void {
   drawEditorKeyFrames(context, currentSeconds, scale);
   drawEditorInteraction(context, currentSeconds, scale);
   context.restore();
+}
+
+function cachePreviewFrame(canvas: HTMLCanvasElement, key: string): void {
+  if (!previewCacheCanvas) {
+    previewCacheCanvas = document.createElement("canvas");
+    previewCacheContext = previewCacheCanvas.getContext("2d");
+  }
+  if (previewCacheCanvas.width !== canvas.width || previewCacheCanvas.height !== canvas.height) {
+    previewCacheCanvas.width = canvas.width;
+    previewCacheCanvas.height = canvas.height;
+    previewCacheContext = previewCacheCanvas.getContext("2d");
+  }
+  if (!previewCacheContext) return;
+  previewCacheContext.setTransform(1, 0, 0, 1, 0, 0);
+  previewCacheContext.clearRect(0, 0, previewCacheCanvas.width, previewCacheCanvas.height);
+  previewCacheContext.drawImage(canvas, 0, 0);
+  previewCacheKey = key;
 }
 
 function drawEditorInteraction(
@@ -1499,11 +1730,15 @@ function drawEditorInteraction(
     for (let index = 1; index < line.points.length; index += 1) {
       const start = line.points[index - 1];
       const end = line.points[index];
-      const startPoint = drawX(start.xPosition, start.time);
-      const endPoint = drawX(end.xPosition, end.time);
       context.beginPath();
-      context.moveTo(startPoint.x, startPoint.y);
-      context.lineTo(endPoint.x, endPoint.y);
+      for (let part = 0; part <= 24; part += 1) {
+        const ratio = part / 24;
+        const x = start.xPosition + (end.xPosition - start.xPosition) * ease(start.easeType, ratio);
+        const time = start.time + (end.time - start.time) * ratio;
+        const point = drawX(x, time);
+        if (part === 0) context.moveTo(point.x, point.y);
+        else context.lineTo(point.x, point.y);
+      }
       context.stroke();
     }
     for (const point of line.points) {
@@ -1528,11 +1763,15 @@ function drawEditorInteraction(
     const end = preview.keys[index];
     const startX = (preview.kind === "canvasSpeed" || preview.kind === "cameraScale") ? start.value / 20 : start.value;
     const endX = (preview.kind === "canvasSpeed" || preview.kind === "cameraScale") ? end.value / 20 : end.value;
-    const startPoint = drawX(startX, start.time);
-    const endPoint = drawX(endX, end.time);
     context.beginPath();
-    context.moveTo(startPoint.x, startPoint.y);
-    context.lineTo(endPoint.x, endPoint.y);
+    for (let part = 0; part <= 24; part += 1) {
+      const ratio = part / 24;
+      const x = startX + (endX - startX) * ease(start.easeType, ratio);
+      const time = start.time + (end.time - start.time) * ratio;
+      const point = drawX(x, time);
+      if (part === 0) context.moveTo(point.x, point.y);
+      else context.lineTo(point.x, point.y);
+    }
     context.stroke();
   }
   for (const item of preview.keys) {

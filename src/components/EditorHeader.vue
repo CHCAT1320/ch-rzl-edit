@@ -3,6 +3,7 @@ import { exportChart, loadMusic } from "../fileManager";
 
 const emit = defineEmits<{
   (event: "back"): void;
+  (event: "clone"): void;
 }>();
 
 function importMusic(): void {
@@ -34,6 +35,7 @@ function importMusic(): void {
         <option value="cameraRotation">cameraRot</option>
       </select>
     </label>
+    <button class="simpleButton" type="button" @click="emit('clone')">多元素克隆</button>
     <button class="simpleButton" type="button" @click="exportChart">导出谱面</button>
   </header>
 </template>

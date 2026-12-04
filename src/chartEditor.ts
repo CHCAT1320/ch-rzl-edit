@@ -1,7 +1,8 @@
 type Color = { r?: number; g?: number; b?: number; a?: number };
-import { beatTickToSeconds, getEditTimeY, getEditorXOffset, getVerticalDensity, isEditMode } from "./editMode";
+import { beatTickToSeconds, getBeatDensity, getEditTimeY, getEditorXOffset, getVerticalDensity, isEditMode } from "./editMode";
 import { isDialogOpen, showAlert } from "./dialog";
 import { getPlaybackSeconds, pausePlayback, seekPlaybackSeconds } from "./playback";
+import { isOverlayOpen } from "./overlay";
 type Point = { time: number; xPosition: number; color: Color; easeType?: number; canvasIndex: number; floorPosition?: number };
 type Note = { type: number; time: number; floorPosition?: number; otherInformations?: number[] };
 type ColorPoint = { time: number; startColor: Color; endColor: Color };
@@ -122,7 +123,12 @@ export interface EditorVisualState {
     x: number;
     time: number;
     kind: string;
-    lines: Array<{ points: Point[]; notes: Array<Note & { previewX: number }> }>;
+    lines: Array<{
+      points: Point[];
+      notes: Array<Note & { previewX: number }>;
+      lineColor: ColorPoint[];
+      judgeRingColor: ColorPoint[];
+    }>;
     keys: KeyPoint[];
   } | null;
 }
@@ -144,7 +150,14 @@ let selectedItems: Selection[] = [];
 let marquee: { x0: number; time0: number; x1: number; time1: number } | null = null;
 let pasteMode = false;
 let boxSelectMode = false;
-let clipboard: { originX: number; originTime: number; lines: Array<{ points: Point[]; notes: Note[] }>; keys: KeyPoint[]; kind: string } | null = null;
+type ClipboardLine = {
+  points: Point[];
+  notes: Note[];
+  lineColor: ColorPoint[];
+  judgeRingColor: ColorPoint[];
+};
+
+let clipboard: { originX: number; originTime: number; lines: ClipboardLine[]; keys: KeyPoint[]; kind: string } | null = null;
 let pasteMirror = false;
 let pointerMoved = false;
 let speedEaseType = 0;
@@ -162,6 +175,324 @@ function selectedValue(): Point | Note | Line | KeyPoint | null {
 function notifyChange(): void {
   if (!chart) return;
   window.dispatchEvent(new CustomEvent("chartchanged", { detail: chart }));
+}
+
+const CANVAS_KEYFRAME_FIELDS = {
+  canvasX: "xPositionKeyPoints",
+  canvasY: "yPositionKeyPoints",
+  canvasSpeed: "speedKeyPoints",
+  canvasRotation: "rotationKeyPoints",
+} as const;
+
+export type CanvasKeyframeKind = keyof typeof CANVAS_KEYFRAME_FIELDS;
+
+function isCanvasKeyframeKind(kind: Selection["kind"]): kind is CanvasKeyframeKind {
+  return kind === "canvasX" || kind === "canvasY" || kind === "canvasSpeed" || kind === "canvasRotation";
+}
+
+export interface CanvasKeyframeSelectionInfo {
+  kinds: CanvasKeyframeKind[];
+  allKeyframeKinds: string[];
+  count: number;
+  canvasCount: number;
+  sourceCanvas: number;
+}
+
+export function getCanvasKeyframeSelectionInfo(): CanvasKeyframeSelectionInfo {
+  const allKeyframeKinds = [...new Set(
+    selectedItems
+      .filter((item) => item.item && isKeyframeKind(item.kind))
+      .map((item) => item.kind),
+  )];
+  const canvasItems = selectedItems.filter((item) => item.item && isCanvasKeyframeKind(item.kind));
+  return {
+    kinds: [...new Set(canvasItems.map((item) => item.kind as CanvasKeyframeKind))],
+    allKeyframeKinds,
+    count: canvasItems.length,
+    canvasCount: chart?.canvasMoves.length ?? 0,
+    sourceCanvas: editingCanvasIndex(),
+  };
+}
+
+export interface CloneChannelParameters {
+  lower: number;
+  upper: number;
+  easingType: number;
+  disturbance: number;
+  cycle: number[];
+}
+
+export interface CloneCanvasKeyframesOptions {
+  targets: number[];
+  increment: number;
+  keepSource: boolean;
+  x: CloneChannelParameters;
+  y: CloneChannelParameters;
+  rotation: CloneChannelParameters;
+}
+
+export interface CloneCanvasKeyframesResult {
+  copied: number;
+  targetCount: number;
+}
+
+function cloneChannelOffset(channel: CloneChannelParameters, targetIndex: number, progress: number): number {
+  const cycle = channel.cycle.length ? channel.cycle : [1];
+  const multiplier = cycle[targetIndex % cycle.length];
+  let value = channel.lower + (channel.upper - channel.lower) * speedEase(channel.easingType, progress);
+  if (channel.disturbance !== 0) value += (Math.random() * 2 - 1) * channel.disturbance;
+  return value * multiplier;
+}
+
+export function cloneSelectedCanvasKeyframes(options: CloneCanvasKeyframesOptions): CloneCanvasKeyframesResult {
+  if (!chart) throw new Error("请先载入谱面");
+  const chartData = chart;
+  const info = getCanvasKeyframeSelectionInfo();
+  if (info.allKeyframeKinds.some((kind) => !isCanvasKeyframeKind(kind as Selection["kind"]))) {
+    throw new Error("Camera 关键帧不能克隆到 Canvas，请选择 Canvas 关键帧");
+  }
+  if (info.count === 0) throw new Error("请先选择 Canvas X/Y/流速/旋转关键帧");
+  if (!options.targets.length) throw new Error("请输入至少一个目标 Canvas 序号");
+  const invalidTarget = options.targets.find(
+    (index) => !Number.isInteger(index) || index < 0 || index >= chartData.canvasMoves.length,
+  );
+  if (invalidTarget !== undefined) throw new Error(`目标 Canvas ${invalidTarget} 不存在`);
+  if (options.targets.length * info.count > 100_000) throw new Error("克隆数量过多，请缩小目标或选择范围");
+
+  const selected = selectedItems.filter(
+    (item): item is Selection & { kind: CanvasKeyframeKind; item: KeyPoint } =>
+      Boolean(item.item) && isCanvasKeyframeKind(item.kind),
+  );
+  const sourceCanvas = editingCanvasIndex();
+  const increment = options.increment / Math.max(1, getBeatDensity());
+  snapshot();
+  let copied = 0;
+
+  for (const entry of selected) {
+    const field = CANVAS_KEYFRAME_FIELDS[entry.kind];
+    const channel = entry.kind === "canvasX"
+      ? options.x
+      : entry.kind === "canvasY"
+        ? options.y
+        : entry.kind === "canvasRotation"
+          ? options.rotation
+          : null;
+    options.targets.forEach((targetCanvas, targetIndex) => {
+      const target = chartData.canvasMoves[targetCanvas]?.[field];
+      if (!target) return;
+      const time = Math.max(0, entry.item.time + targetIndex * increment);
+      const progress = options.targets.length > 1 ? targetIndex / (options.targets.length - 1) : 0;
+      const value = entry.item.value + (channel ? cloneChannelOffset(channel, targetIndex, progress) : 0);
+      const existing = target.findIndex((key) => Math.abs(key.time - time) < 1e-6);
+      if (existing >= 0) {
+        if (targetCanvas === sourceCanvas && options.keepSource) return;
+        target[existing] = { ...entry.item, time, value };
+      } else {
+        target.push({ ...entry.item, time, value });
+      }
+      copied += 1;
+    });
+  }
+
+  if (!options.keepSource) {
+    for (const entry of selected) {
+      const field = CANVAS_KEYFRAME_FIELDS[entry.kind];
+      const source = chartData.canvasMoves[sourceCanvas]?.[field];
+      if (!source) continue;
+      const index = source.indexOf(entry.item);
+      if (index >= 0) source.splice(index, 1);
+    }
+    setSingleSelection(null);
+  }
+
+  notifyChange();
+  refreshProperties();
+  return { copied, targetCount: options.targets.length };
+}
+
+type SelectedPointHold =
+  | { id: number; type: "point"; line: Line; point: Point }
+  | { id: number; type: "hold"; line: Line; note: Note };
+
+function collectSelectedPointHolds(): SelectedPointHold[] {
+  const result: SelectedPointHold[] = [];
+  let id = 0;
+  for (const item of selectedItems) {
+    if (item.line && item.point) {
+      result.push({ id, type: "point", line: item.line, point: item.point });
+      id += 1;
+    } else if (item.line && item.note && item.note.type === 2) {
+      result.push({ id, type: "hold", line: item.line, note: item.note });
+      id += 1;
+    }
+  }
+  return result;
+}
+
+export interface PointHoldCloneRow {
+  id: number;
+  type: "point" | "hold";
+  time: number;
+  endTime: number | null;
+  x: number;
+  canvasIndex: number;
+  endCanvasIndex: number | null;
+}
+
+export interface PointHoldSelectionInfo {
+  rows: PointHoldCloneRow[];
+  canvasCount: number;
+  sourceCanvas: number;
+}
+
+export function getPointHoldSelectionInfo(): PointHoldSelectionInfo {
+  const rows = collectSelectedPointHolds().map((entry): PointHoldCloneRow => {
+    if (entry.type === "point") {
+      return {
+        id: entry.id,
+        type: "point",
+        time: entry.point.time,
+        endTime: null,
+        x: entry.point.xPosition,
+        canvasIndex: entry.point.canvasIndex,
+        endCanvasIndex: null,
+      };
+    }
+    const startCanvas = noteCanvasIndex(entry.line, entry.note.time) ?? 0;
+    const rawEnd = entry.note.otherInformations?.[1];
+    const endCanvas = typeof rawEnd === "number" && Number.isFinite(rawEnd)
+      ? Math.trunc(rawEnd)
+      : startCanvas;
+    const rawEndTime = entry.note.otherInformations?.[0];
+    const endTime = typeof rawEndTime === "number" && Number.isFinite(rawEndTime)
+      ? rawEndTime
+      : entry.note.time;
+    return {
+      id: entry.id,
+      type: "hold",
+      time: entry.note.time,
+      endTime,
+      x: lineXAtTime(entry.line, entry.note.time) ?? 0,
+      canvasIndex: startCanvas,
+      endCanvasIndex: endCanvas,
+    };
+  });
+  return {
+    rows,
+    canvasCount: chart?.canvasMoves.length ?? 0,
+    sourceCanvas: editingCanvasIndex(),
+  };
+}
+
+export interface PointHoldCloneAssignment {
+  id: number;
+  canvasIndex: number;
+}
+
+export interface PointHoldCloneResult {
+  lines: number;
+  points: number;
+  holds: number;
+}
+
+export function cloneSelectedPointsAndHolds(
+  assignments: PointHoldCloneAssignment[],
+  keepSource: boolean,
+): PointHoldCloneResult {
+  if (!chart) throw new Error("请先载入谱面");
+  const chartData = chart;
+  const selected = collectSelectedPointHolds();
+  if (!selected.length) throw new Error("请先选择线节点或 Hold");
+  const assignmentMap = new Map(assignments.map((item) => [item.id, item.canvasIndex]));
+  if (!assignmentMap.size) throw new Error("请至少勾选一个要克隆的元素");
+  for (const target of assignmentMap.values()) {
+    if (!Number.isInteger(target) || target < 0 || target >= chartData.canvasMoves.length) {
+      throw new Error(`目标 Canvas ${target} 不存在`);
+    }
+  }
+
+  type Group = { points: Point[]; notes: Note[]; lineColor: ColorPoint[]; judgeRingColor: ColorPoint[] };
+  const groups = new Map<Line, Group>();
+  let copiedPoints = 0;
+  let copiedHolds = 0;
+
+  const groupFor = (line: Line): Group => {
+    let group = groups.get(line);
+    if (!group) {
+      group = {
+        points: [],
+        notes: [],
+        lineColor: (line.lineColor ?? []).map(cloneColorPoint),
+        judgeRingColor: (line.judgeRingColor ?? []).map(cloneColorPoint),
+      };
+      groups.set(line, group);
+    }
+    return group;
+  };
+
+  snapshot();
+  for (const entry of selected) {
+    const target = assignmentMap.get(entry.id);
+    if (target === undefined) continue;
+    const group = groupFor(entry.line);
+    if (entry.type === "point") {
+      group.points.push({ ...clonePoint(entry.point), canvasIndex: target });
+      copiedPoints += 1;
+      continue;
+    }
+
+    const infos = entry.note.otherInformations ? [...entry.note.otherInformations] : [];
+    infos[0] = typeof infos[0] === "number" ? infos[0] : entry.note.time;
+    infos[1] = target;
+    infos[2] = 0;
+    group.notes.push({ ...cloneNote(entry.note), otherInformations: infos, floorPosition: 0 });
+    if (!group.points.some((point) => Math.abs(point.time - entry.note.time) < 1e-6)) {
+      const previous = previousPointAtTime(entry.line, entry.note.time);
+      const sortedClones = [...group.points].sort((left, right) => left.time - right.time);
+      const previousClone = [...sortedClones].reverse().find((point) => point.time <= entry.note.time);
+      const startCanvas = previousClone?.canvasIndex ?? sortedClones[0]?.canvasIndex ?? target;
+      group.points.push({
+        time: entry.note.time,
+        xPosition: lineXAtTime(entry.line, entry.note.time) ?? previous?.xPosition ?? 0,
+        color: previous?.color ? { ...previous.color } : { r: 255, g: 255, b: 255, a: 255 },
+        easeType: previous?.easeType ?? 0,
+        canvasIndex: startCanvas,
+      });
+    }
+    copiedHolds += 1;
+  }
+
+  let copiedLines = 0;
+  for (const group of groups.values()) {
+    if (!group.points.length && !group.notes.length) continue;
+    group.points.sort((left, right) => left.time - right.time);
+    chartData.lines.push({
+      linePoints: group.points,
+      notes: group.notes,
+      lineColor: group.lineColor,
+      judgeRingColor: group.judgeRingColor,
+    });
+    copiedLines += 1;
+  }
+
+  if (!keepSource) {
+    for (const entry of selected) {
+      if (!assignmentMap.has(entry.id)) continue;
+      if (entry.type === "point") {
+        entry.line.linePoints = entry.line.linePoints.filter((point) => point !== entry.point);
+      } else {
+        entry.line.notes = entry.line.notes.filter((note) => note !== entry.note);
+      }
+    }
+    chartData.lines = chartData.lines.filter(
+      (line) => line.linePoints.length > 0 || line.notes.length > 0,
+    );
+    setSingleSelection(null);
+  }
+
+  notifyChange();
+  refreshProperties();
+  return { lines: copiedLines, points: copiedPoints, holds: copiedHolds };
 }
 
 export function setEditorChart(value: unknown): void {
@@ -397,7 +728,20 @@ function setupSettings(): void {
     chart.bPM = readClamped(event.target as HTMLInputElement, 1, 999, 120);
     notifyChange();
   });
-  document.querySelector("#addBpmShift")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.bpmShifts ??= []).push({ time: 0, value: 1 }); refreshSettings(); notifyChange(); });
+  document.querySelector("#addBpmShift")?.addEventListener("click", () => {
+    if (!chart) return;
+    snapshot();
+    const shifts = (chart.bpmShifts ??= []);
+    const last = shifts[shifts.length - 1];
+    shifts.push({
+      time: last && Number.isFinite(last.time) ? last.time + 1 : 0,
+      value: last?.value ?? 1,
+      easeType: last?.easeType ?? 0,
+      floorPosition: 0,
+    });
+    refreshSettings();
+    notifyChange();
+  });
   document.querySelector("#addTheme")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.themes ??= []).push({ colorsList: [{ r: 20, g: 20, b: 20, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }] }); (chart.challengeTimes ??= []).push({ start: 0, end: 0, transTime: 0 }); refreshSettings(); notifyChange(); });
   document.querySelector("#addChallenge")?.addEventListener("click", () => { if (!chart) return; snapshot(); (chart.challengeTimes ??= []).push({ start: 0, end: 0, transTime: 0 }); (chart.themes ??= []).push({ colorsList: [{ r: 20, g: 20, b: 20, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }, { r: 255, g: 255, b: 255, a: 255 }] }); refreshSettings(); notifyChange(); });
   document.querySelector("#addLineColor")?.addEventListener("click", () => {
@@ -463,6 +807,25 @@ function cloneKey(item: KeyPoint): KeyPoint {
   return { ...item };
 }
 
+function cloneColorPoint(point: ColorPoint): ColorPoint {
+  return {
+    time: point.time,
+    startColor: { ...point.startColor },
+    endColor: { ...point.endColor },
+  };
+}
+
+function clonePastedNote(note: Note & { previewX?: number }): Note {
+  const copied = cloneNote(note);
+  delete (copied as Note & { previewX?: number }).previewX;
+  return copied;
+}
+
+function previousPointAtTime(line: Line, time: number): Point | undefined {
+  const sorted = [...line.linePoints].sort((left, right) => left.time - right.time);
+  return [...sorted].reverse().find((item) => item.time <= time) ?? sorted[0];
+}
+
 function setSelection(next: Selection | null, extras: Selection[] = []): void {
   selected = next;
   selectedItems = next ? [next, ...extras.filter((item) => item !== next)] : extras;
@@ -500,7 +863,12 @@ function pastePreviewAtCursor(): EditorVisualState["pastePreview"] {
           ?? mapX(lineXAtTime({ linePoints: line.points } as Line, note.time) ?? clipboard!.originX);
         return copied;
       });
-      return { points, notes };
+      return {
+        points,
+        notes,
+        lineColor: line.lineColor.map((point) => ({ ...cloneColorPoint(point), time: mapTime(point.time) })),
+        judgeRingColor: line.judgeRingColor.map((point) => ({ ...cloneColorPoint(point), time: mapTime(point.time) })),
+      };
     }),
     keys: clipboard.keys.map((item) => {
       const copied = cloneKey(item);
@@ -515,30 +883,36 @@ function copySelection(cut: boolean): void {
   if (!chart) return;
   const items = selectedItems.length ? selectedItems : selected ? [selected] : [];
   if (items.length === 0) return;
-  const lines = new Map<Line, { points: Point[]; notes: Note[] }>();
+  const lines = new Map<Line, ClipboardLine>();
   const keys: KeyPoint[] = [];
   let kind = mode();
   for (const item of items) {
     if (item.line && item.point) {
-      const group = lines.get(item.line) ?? { points: [], notes: [] };
+      const group = lines.get(item.line) ?? { points: [], notes: [], lineColor: [], judgeRingColor: [] };
       group.points.push(clonePoint(item.point));
       lines.set(item.line, group);
     } else if (item.line && item.note) {
-      const group = lines.get(item.line) ?? { points: [], notes: [] };
+      const group = lines.get(item.line) ?? { points: [], notes: [], lineColor: [], judgeRingColor: [] };
       group.notes.push(cloneNote(item.note));
       const noteX = lineXAtTime(item.line, item.note.time);
       if (noteX !== null && !group.points.some((point) => Math.abs(point.time - item.note!.time) < 1e-6)) {
+        const previous = previousPointAtTime(item.line, item.note.time);
         group.points.push({
           time: item.note.time,
           xPosition: noteX,
-          color: { r: 255, g: 255, b: 255, a: 255 },
-          easeType: 0,
+          color: previous?.color ? { ...previous.color } : { r: 255, g: 255, b: 255, a: 255 },
+          easeType: previous?.easeType ?? 0,
           canvasIndex: editingCanvasIndex(),
         });
       }
       lines.set(item.line, group);
     } else if (item.kind === "line" && item.line) {
-      lines.set(item.line, { points: item.line.linePoints.map(clonePoint), notes: item.line.notes.map(cloneNote) });
+      lines.set(item.line, {
+        points: item.line.linePoints.map(clonePoint),
+        notes: item.line.notes.map(cloneNote),
+        lineColor: (item.line.lineColor ?? []).map(cloneColorPoint),
+        judgeRingColor: (item.line.judgeRingColor ?? []).map(cloneColorPoint),
+      });
     } else if (item.item) {
       keys.push(cloneKey(item.item));
       kind = item.kind;
@@ -576,9 +950,9 @@ function applyPaste(): void {
     if (!group.points.length && !group.notes.length) continue;
     const line: Line = {
       linePoints: group.points.map(clonePoint),
-      notes: group.notes.map((note) => cloneNote(note)),
-      judgeRingColor: [],
-      lineColor: [],
+      notes: group.notes.map(clonePastedNote),
+      judgeRingColor: group.judgeRingColor.map(cloneColorPoint),
+      lineColor: group.lineColor.map(cloneColorPoint),
     };
     line.linePoints.sort((left, right) => left.time - right.time);
     chart.lines.push(line);
@@ -668,6 +1042,19 @@ function snapX(value: number): number {
 
 function currentTime(): number {
   return getPlaybackSeconds();
+}
+
+function bpmAtSeconds(seconds: number): number {
+  const bpm = chart?.bPM ?? chart?.bpm ?? 120;
+  const shifts = [...(chart?.bpmShifts ?? [])].sort((left, right) => left.time - right.time);
+  if (shifts.length === 0) return bpm;
+  const tick = secondsToTick(seconds);
+  let value = shifts[0].value;
+  for (const shift of shifts) {
+    if (shift.time > tick) break;
+    value = shift.value;
+  }
+  return bpm * value;
 }
 
 function secondsToTick(seconds: number): number {
@@ -811,18 +1198,10 @@ function nearestLine(clientX: number, clientY: number, threshold = 14): Line | n
   const current = currentTime();
   const viewportScale = Math.min(playfield.width / 720, playfield.height / 1280);
   const designHeight = 1280 * viewportScale;
-  const screen = (x: number, tick: number, index: number): { x: number; y: number } => {
-    const local = editorCanvasTransform(
-      {
-        x: (x + getEditorXOffset()) * playfield.width,
-        y: getEditTimeY(beatTickToSeconds(tick), current, designHeight),
-      },
-      index,
-      current,
-      viewportScale,
-    );
-    return { x: rect.left + rect.width / 2 + local.x, y: rect.top + playfield.y + local.y };
-  };
+  const screen = (x: number, tick: number, _index: number): { x: number; y: number } => ({
+    x: rect.left + rect.width / 2 + (x + getEditorXOffset()) * playfield.width,
+    y: rect.top + playfield.y + getEditTimeY(beatTickToSeconds(tick), current, designHeight),
+  });
   let best: Line | null = null;
   let distance = Infinity;
   for (const line of chart.lines) {
@@ -847,16 +1226,18 @@ function nearestLine(clientX: number, clientY: number, threshold = 14): Line | n
 }
 
 function lineXAtTime(line: Line, time: number): number | null {
-  if (line.linePoints.length === 0 || time < line.linePoints[0].time || time > line.linePoints[line.linePoints.length - 1].time) return null;
-  for (let index = 1; index < line.linePoints.length; index += 1) {
-    const start = line.linePoints[index - 1];
-    const end = line.linePoints[index];
-    if (time <= end.time) {
-      const ratio = (time - start.time) / (end.time - start.time || 1);
-      return start.xPosition + (end.xPosition - start.xPosition) * speedEase(start.easeType, ratio);
-    }
+  const points = line.linePoints;
+  if (points.length === 0 || time < points[0].time || time > points[points.length - 1].time) return null;
+  let startIndex = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    if (points[index].time <= time) startIndex = index;
+    else break;
   }
-  return line.linePoints[line.linePoints.length - 1].xPosition;
+  const start = points[startIndex];
+  const end = points[startIndex + 1];
+  if (!end) return start.xPosition;
+  const ratio = (time - start.time) / (end.time - start.time || 1);
+  return start.xPosition + (end.xPosition - start.xPosition) * speedEase(start.easeType, ratio);
 }
 
 function editorKeyPointValue(points: KeyPoint[] | undefined, seconds: number, fallback = 0): number {
@@ -1008,7 +1389,7 @@ function createPoint(): void {
     lineColor: [],
   };
   snapshot();
-  const previous = [...line.linePoints].reverse().find((item) => item.time <= point.time) ?? line.linePoints[line.linePoints.length - 1];
+  const previous = previousPointAtTime(line, point.time);
   const node: Point = {
     time: point.time,
     xPosition: point.x,
@@ -1134,6 +1515,54 @@ function easeSelectHtml(id: string, value: number): string {
   return `<select id="${id}">${options}</select>`;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createSvgElement<K extends keyof SVGElementTagNameMap>(tag: K): SVGElementTagNameMap[K] {
+  return document.createElementNS(SVG_NS, tag);
+}
+
+function updateEaseCurve(svg: SVGSVGElement, easeType: number): void {
+  const curve = svg.querySelector<SVGPathElement>(".easeCurvePath");
+  if (!curve) return;
+  const points: string[] = [];
+  for (let step = 0; step <= 100; step += 1) {
+    const ratio = step / 100;
+    const x = 4 + ratio * 92;
+    const y = 96 - speedEase(easeType, ratio) * 92;
+    points.push(`${step === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`);
+  }
+  curve.setAttribute("d", points.join(" "));
+}
+
+function easeCurveSvg(easeType: number): SVGSVGElement {
+  const svg = createSvgElement("svg");
+  svg.classList.add("easeCurvePreview");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  const reference = createSvgElement("line");
+  reference.setAttribute("class", "easeCurveReference");
+  reference.setAttribute("x1", "4");
+  reference.setAttribute("y1", "96");
+  reference.setAttribute("x2", "96");
+  reference.setAttribute("y2", "4");
+  reference.setAttribute("vector-effect", "non-scaling-stroke");
+
+  const grid = createSvgElement("path");
+  grid.setAttribute("class", "easeCurveGrid");
+  grid.setAttribute("d", "M 50 4 L 50 96 M 4 50 L 96 50");
+  grid.setAttribute("vector-effect", "non-scaling-stroke");
+
+  const curve = createSvgElement("path");
+  curve.setAttribute("class", "easeCurvePath");
+  curve.setAttribute("vector-effect", "non-scaling-stroke");
+
+  svg.append(reference, grid, curve);
+  updateEaseCurve(svg, easeType);
+  return svg;
+}
+
 function speedEase(type: number | undefined, value: number): number {
   const fn = speedEaseFunctions[Math.max(0, Math.min(speedEaseFunctions.length - 1, Math.trunc(Number(type) || 0)))];
   return fn(Math.max(0, Math.min(1, value)));
@@ -1206,10 +1635,12 @@ function refreshObjectForm(): void {
     const easeRow = document.createElement("label");
     easeRow.className = "chartSpeedControl";
     easeRow.innerHTML = `<span>缓动类型</span>${easeSelectHtml("speedEaseType", speedEaseType)}`;
+    const easeCurve = easeCurveSvg(speedEaseType);
     easeRow.querySelector("select")?.addEventListener("change", (event) => {
       speedEaseType = clampNumber(Number((event.target as HTMLSelectElement).value), 0, 18, 0);
+      updateEaseCurve(easeCurve, speedEaseType);
     });
-    form.append(easeRow);
+    form.append(easeRow, easeCurve);
     const bake = document.createElement("button");
     bake.type = "button";
     bake.className = "miniButton";
@@ -1252,13 +1683,16 @@ function refreshObjectForm(): void {
     row.className = "chartSpeedControl";
     if (key === "easeType") {
       row.innerHTML = `<span>${label}</span>${easeSelectHtml("", value)}`;
+      const easeCurve = easeCurveSvg(value);
       row.querySelector("select")?.addEventListener("change", (event) => {
         snapshot();
-        Object.assign(target, { easeType: clampNumber(Number((event.target as HTMLSelectElement).value), 0, 18, 0) });
+        const easeType = clampNumber(Number((event.target as HTMLSelectElement).value), 0, 18, 0);
+        Object.assign(target, { easeType });
+        updateEaseCurve(easeCurve, easeType);
         notifyChange();
         refreshProperties();
       });
-      form.append(row);
+      form.append(row, easeCurve);
       continue;
     }
     row.innerHTML = `<span>${label}</span><input type="number" step="0.01" value="${value}">`;
@@ -1461,13 +1895,14 @@ export function setupChartEditor(): () => void {
     if (!chart) return;
     event.preventDefault();
     pausePlayback();
-    const step = 60 / ((Number((chart as EditorChart & { bPM?: number } | null)?.bPM) || 120) * Math.max(1, Number(document.querySelector<HTMLInputElement>("#beatDensity")?.value) || 1));
+    const density = Math.max(1, Number(document.querySelector<HTMLInputElement>("#beatDensity")?.value) || 1);
+    const step = 60 / (bpmAtSeconds(getPlaybackSeconds()) * density);
     seekPlaybackSeconds(getPlaybackSeconds() - Math.sign(event.deltaY) * step);
     window.dispatchEvent(new Event("editorseek"));
   }, { passive: false });
   document.querySelector("#applyProperty")?.addEventListener("click", applyProperties);
   const handleGlobalKeyDown = (event: KeyboardEvent): void => {
-    if (isDialogOpen()) return;
+    if (isDialogOpen() || isOverlayOpen()) return;
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
     if (!isEditMode()) return;

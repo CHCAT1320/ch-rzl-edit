@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { drawCanvas } from "../canvas";
 import { setupChartEditor } from "../chartEditor";
 import {
@@ -15,13 +15,16 @@ import { restoreMusicElement, resetSession, hasImportedChart } from "../fileMana
 import { isDialogOpen, showConfirm } from "../dialog";
 import { preloadHitSounds, resumeHitSounds } from "../hitSound";
 import { getPlaybackSeconds, pausePlayback, seekPlaybackSeconds, startPlayback, togglePlayback } from "../playback";
+import { isOverlayOpen } from "../overlay";
 import EditorHeader from "../components/EditorHeader.vue";
 import EditorSidebar from "../components/EditorSidebar.vue";
+import CloneDialog from "../components/CloneDialog.vue";
 
 let disposeEditor: (() => void) | null = null;
 let previewStartTime: number | null = null;
 let audioElement: HTMLAudioElement | null = null;
 const router = useRouter();
+const showCloneDialog = ref(false);
 
 function redraw(): void {
   drawCanvas();
@@ -45,14 +48,14 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function handleSpaceCapture(event: KeyboardEvent): void {
-  if (isDialogOpen()) return;
+  if (isDialogOpen() || isOverlayOpen()) return;
   if (event.code !== "Space") return;
   event.preventDefault();
   if (event.target instanceof HTMLElement) event.target.blur();
 }
 
 function handleKeyDown(event: KeyboardEvent): void {
-  if (isDialogOpen()) return;
+  if (isDialogOpen() || isOverlayOpen()) return;
   if (event.code === "Space") {
     event.preventDefault();
     // Keep the hit-sound context inside the gesture, but never block playback on it.
@@ -109,10 +112,11 @@ function handleWindowBlur(): void {
 }
 
 function handleAudioSeeking(): void {
-  resetPlaybackState();
+  refreshChart();
 }
 
 function handleAudioPlay(): void {
+  refreshChart();
   void resumeHitSounds();
 }
 
@@ -122,8 +126,8 @@ onMounted(() => {
   redraw();
   startChartRenderer();
 
-  void preloadHitSounds().catch((error: unknown) => {
-    console.error("打击音效预加载失败", error);
+  void resumeHitSounds().catch((error: unknown) => {
+    console.error("打击音效初始化失败", error);
   });
 
   audioElement = document.querySelector<HTMLAudioElement>("#audio");
@@ -177,10 +181,12 @@ function requestBack(): void {
 
 <template>
   <main class="container">
-    <EditorHeader @back="requestBack" />
+    <EditorHeader @back="requestBack" @clone="showCloneDialog = true" />
     <div id="editArea">
       <canvas id="cvs"></canvas>
       <EditorSidebar />
     </div>
   </main>
+
+  <CloneDialog v-model:visible="showCloneDialog" />
 </template>
