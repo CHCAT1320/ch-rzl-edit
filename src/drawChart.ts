@@ -1,7 +1,8 @@
 import { calculateCenterSize, MONO_FONT_STACK } from "./canvas";
-import { getEditorVisualState } from "./chartEditor";
-import { drawEditOverlay, getEditTimeY, getEditorXOffset, isEditMode } from "./editMode";
+import { editorCanvasTransform, getEditorVisualState } from "./chartEditor";
+import { drawEditOverlay, getEditingCanvasIndex, getEditTimeY, getEditorXOffset, isEditMode } from "./editMode";
 import { playHitSound } from "./hitSound";
+import { getPlaybackSeconds, isPlaying } from "./playback";
 
 interface ChartColor {
   r?: number;
@@ -97,7 +98,6 @@ interface LineRenderInfo {
 
 const DESIGN_WIDTH = 720;
 const DESIGN_HEIGHT = 1280;
-const AUDIO_ID = "audio";
 
 const easeFunctions: Array<(value: number) => number> = [
   (x) => x,
@@ -793,6 +793,7 @@ function drawScene(
   cameraScale: number,
   cameraX: number,
   themeIndex: number,
+  skipCanvas: number | null = null,
 ): void {
   const noteColor = color(themeColor(themeIndex, 1, { r: 255, g: 255, b: 255, a: 255 }));
   context.save();
@@ -801,12 +802,12 @@ function drawScene(
   for (const line of chart?.lines ?? []) {
     const info = getLineRenderInfo(line);
     if (cullLines && !lineIsVisibleByFloor(info, currentSeconds, viewportScale, cameraScale)) continue;
-    drawLine(context, line, currentSeconds, viewportScale, cameraScale, cameraX);
+    drawLine(context, line, currentSeconds, viewportScale, cameraScale, cameraX, skipCanvas);
   }
   for (const line of chart?.lines ?? []) {
     if (line.notes.length === 0) continue;
     for (const note of line.notes) {
-      drawNote(context, line, note, currentSeconds, viewportScale, cameraScale, cameraX, noteColor);
+      drawNote(context, line, note, currentSeconds, viewportScale, cameraScale, cameraX, noteColor, skipCanvas);
     }
   }
   context.restore();
@@ -862,10 +863,15 @@ function drawEditorObjects(
   const selectedNotes = new Set(state.selectedItems.flatMap((item) => item.note ? [item.note] : []));
   context.save();
   const cullByTime = canCullLinesByTime();
-  const editorPosition = (point: LinePoint): Point => ({
-    x: (point.xPosition + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
-    y: getEditTimeY(tickToSeconds(point.time), seconds, DESIGN_HEIGHT * viewportScale),
-  });
+  const editorPosition = (point: LinePoint): Point => editorCanvasTransform(
+    {
+      x: (point.xPosition + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
+      y: getEditTimeY(tickToSeconds(point.time), seconds, DESIGN_HEIGHT * viewportScale),
+    },
+    point.canvasIndex,
+    seconds,
+    viewportScale,
+  );
   for (const line of state.chart.lines) {
     const points = line.linePoints;
     const info = getLineRenderInfo(line);
@@ -947,10 +953,11 @@ function drawEditorObjects(
       if (noteCanvas !== state.canvasIndex && holdCanvas !== state.canvasIndex) continue;
       const noteX = lineXAtEditorTime(line, note.time);
       if (noteX === null) continue;
-      const head = {
+      const headRaw = {
         x: (noteX + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
         y: getEditTimeY(tickToSeconds(note.time), seconds, DESIGN_HEIGHT * viewportScale),
       };
+      const head = editorCanvasTransform(headRaw, noteCanvas, seconds, viewportScale);
       const selectedNote = selectedNotes.has(note);
       // Selection only adds a highlight ring; it must not change the note size.
       const noteSize = 2 * viewportScale;
@@ -961,10 +968,15 @@ function drawEditorObjects(
       context.lineWidth = Math.max(1, 6 * viewportScale);
       const holdInfo = note.otherInformations;
       if (note.type === 2 && holdInfo && holdInfo.length >= 1) {
-        const tail = {
-          x: head.x,
-          y: getEditTimeY(tickToSeconds(holdInfo[0]), seconds, DESIGN_HEIGHT * viewportScale),
-        };
+        const tail = editorCanvasTransform(
+          {
+            x: headRaw.x,
+            y: getEditTimeY(tickToSeconds(holdInfo[0]), seconds, DESIGN_HEIGHT * viewportScale),
+          },
+          noteCanvas,
+          seconds,
+          viewportScale,
+        );
         const dx = tail.x - head.x;
         const dy = tail.y - head.y;
         const holdLength = Math.hypot(dx, dy);
@@ -1101,8 +1113,50 @@ function drawThemeBackground(context: CanvasRenderingContext2D, themeIndex: numb
   context.fillRect(-width / 2, 0, width, height);
 }
 
-function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, cullSegments = false): void {
+/**
+ * Paints the whole viewport with the chart's own background colour, so the
+ * letterbox around the 9:16 stage is no longer a forced black band.
+ */
+function drawStageBackground(
+  context: CanvasRenderingContext2D,
+  themeIndex: number,
+  surfaceWidth: number,
+  surfaceHeight: number,
+  top: number,
+): void {
+  const background = themeColor(themeIndex, 0, { r: 0, g: 0, b: 0, a: 255 });
+  context.fillStyle = color({ ...background, a: 255 });
+  context.fillRect(-surfaceWidth / 2, top, surfaceWidth, surfaceHeight);
+}
+
+/**
+ * Two solid white markers on the left/right edge of the 9:16 stage. They are as
+ * long as the viewport is wide (always at least the full canvas height), so they
+ * run edge to edge with no gaps. Drawn after the edit overlay, so the frosted
+ * blur never touches them.
+ */
+function drawStageEdges(
+  context: CanvasRenderingContext2D,
+  surfaceWidth: number,
+  surfaceHeight: number,
+  top: number,
+  playfieldWidth: number,
+): void {
+  const barWidth = 8;
+  // Sit half inside / half outside the boundary so the markers stay visible
+  // even when the window is exactly 9:16 and there is no letterbox at all.
+  const left = -playfieldWidth / 2 - barWidth / 2;
+  const right = playfieldWidth / 2 - barWidth / 2;
+  const length = Math.max(surfaceWidth, surfaceHeight + 2);
+  const start = top + (surfaceHeight - length) / 2;
+  context.fillStyle = "#ffffff";
+  context.fillRect(left, start, barWidth, length);
+  context.fillRect(right, start, barWidth, length);
+}
+
+function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, skipCanvas: number | null = null, cullSegments = false): void {
   if (line.linePoints.length === 0) return;
+  if (skipCanvas !== null && line.linePoints.length === 1 && line.linePoints[0].canvasIndex === skipCanvas) return;
   const lineColor = currentColor(seconds, line.lineColor);
   const pointColors = line.linePoints.map((point) => mixColor(point.color, lineColor));
   context.lineWidth = Math.max(1, 6 * viewportScale);
@@ -1117,6 +1171,9 @@ function drawLine(context: CanvasRenderingContext2D, line: Line, seconds: number
   for (let index = 0; index < line.linePoints.length - 1; index += 1) {
     const start = line.linePoints[index];
     const end = line.linePoints[index + 1];
+    // The editing layer draws this canvas' segments again on top; drawing them
+    // here too would double the anti-aliased edges and make them look fuzzy.
+    if (skipCanvas !== null && (start.canvasIndex === skipCanvas || end.canvasIndex === skipCanvas)) continue;
     const move = chart?.canvasMoves[start.canvasIndex];
     const startTime = tickToSeconds(start.time);
     const endTime = tickToSeconds(end.time);
@@ -1229,12 +1286,18 @@ function drawJudgeRings(context: CanvasRenderingContext2D, line: Line, currentSe
   context.stroke();
 }
 
-function drawNote(context: CanvasRenderingContext2D, line: Line, note: Note, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, noteColor: string): void {
+function drawNote(context: CanvasRenderingContext2D, line: Line, note: Note, seconds: number, viewportScale: number, cameraScale: number, cameraX: number, noteColor: string, skipCanvas: number | null = null): void {
   if (note.type !== 2 && seconds > tickToSeconds(note.time)) return;
   const geometry = noteRawGeometry(line, note, seconds, viewportScale, cameraScale, cameraX);
   if (!geometry) return;
   const rawPosition = geometry.raw;
   const noteCanvas = geometry.canvasIndex;
+  if (skipCanvas !== null) {
+    // The editing layer already draws this canvas' notes; drawing them again
+    // here would double the anti-aliased outline and blur the edges.
+    const tailCanvas = note.type === 2 ? Math.trunc(note.otherInformations?.[1] ?? noteCanvas) : noteCanvas;
+    if (noteCanvas === skipCanvas || tailCanvas === skipCanvas) return;
+  }
   const position = canvasTransformPoint(rawPosition, seconds, noteCanvas, viewportScale, cameraScale, cameraX);
   const cullPosition = cameraTransformPoint(position, seconds, viewportScale, cameraScale);
   if (note.type !== 2 && (cullPosition.x < -renderSurfaceWidth / 2 - 60 || cullPosition.x > renderSurfaceWidth / 2 + 60 || cullPosition.y < -60 || cullPosition.y > renderSurfaceHeight + 60)) return;
@@ -1426,22 +1489,8 @@ function drawFps(context: CanvasRenderingContext2D, viewportScale: number): void
   context.restore();
 }
 
-function drawSideMasks(
-  context: CanvasRenderingContext2D,
-  canvasWidth: number,
-  canvasHeight: number,
-  centerWidth: number,
-): void {
-  const sideWidth = Math.max(0, (canvasWidth - centerWidth) / 2);
-  if (sideWidth === 0) return;
-  context.fillStyle = "rgba(0, 0, 0, 0.35)";
-  context.fillRect(-canvasWidth / 2, 0, sideWidth, canvasHeight);
-  context.fillRect(centerWidth / 2, 0, sideWidth, canvasHeight);
-}
-
 function seconds(): number {
-  const audio = document.querySelector<HTMLAudioElement>(`#${AUDIO_ID}`);
-  return audio?.src ? audio.currentTime : 0;
+  return getPlaybackSeconds();
 }
 
 export function setChart(value: unknown): void {
@@ -1469,15 +1518,13 @@ export function refreshChart(): void {
 }
 
 export function resetPlaybackState(): void {
-  const audio = document.querySelector<HTMLAudioElement>(`#${AUDIO_ID}`);
-  lastAudioTime = audio?.src ? audio.currentTime : 0;
+  lastAudioTime = getPlaybackSeconds();
   hitEffects = [];
   playedNotes.clear();
 }
 
 export function suppressHitEffects(): void {
-  const audio = document.querySelector<HTMLAudioElement>("#audio");
-  const current = audio?.src ? audio.currentTime : 0;
+  const current = getPlaybackSeconds();
   lastAudioTime = current;
   hitEffects = [];
   playedNotes.clear();
@@ -1494,8 +1541,6 @@ export function setSpeed(value: number): void {
 export function drawChart(): void {
   const canvas = document.querySelector<HTMLCanvasElement>("#cvs");
   if (!canvas || !chart) return;
-  const audio = document.querySelector<HTMLAudioElement>(`#${AUDIO_ID}`);
-  if (!audio?.src) return;
   const context = canvas.getContext("2d");
   if (!context) return;
   const bounds = canvas.getBoundingClientRect();
@@ -1521,8 +1566,17 @@ export function drawChart(): void {
   const cameraScale = keyPointValue(currentSeconds, chart.cameraMove.scaleKeyPoints, 0);
   const centerX = center.x + center.width / 2;
   const state = themeState(currentSeconds);
-  spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
-  lastAudioTime = currentSeconds;
+  if (!isEditMode()) {
+    spawnHitEffects(currentSeconds, lastAudioTime, scale, cameraScale, cameraX);
+    lastAudioTime = currentSeconds;
+  } else {
+    // Editing and seeking must never synthesize gameplay hits.
+    lastAudioTime = currentSeconds;
+    hitEffects = [];
+  }
+  const activeTheme = state.active > 0 ? state.active : 0;
+  const editingCanvas = isEditMode() ? getEditingCanvasIndex() : null;
+  const transitionIndex = state.transition ? chart.challengeTimes?.indexOf(state.transition) ?? -1 : -1;
   const showCanvasIndex = document.querySelector<HTMLInputElement>("#showCanvasIndex")?.checked ? "1" : "0";
   const chartSpeed = document.querySelector<HTMLInputElement>("#chartSpeed")?.value ?? "";
   const cacheKey = [
@@ -1540,8 +1594,11 @@ export function drawChart(): void {
     cameraScale,
     showCanvasIndex,
     chartSpeed,
+    // The editing layer hides the selected canvas from the preview, so the
+    // cached frame must be invalidated when the edited canvas changes.
+    editingCanvas ?? -1,
   ].join("|");
-  const cacheable = audio.paused && hitEffects.length === 0;
+  const cacheable = !isPlaying() && hitEffects.length === 0;
   const cacheHit = cacheable && previewCacheCanvas !== null && previewCacheKey === cacheKey;
   context.save();
   if (cacheHit && previewCacheCanvas) {
@@ -1554,14 +1611,19 @@ export function drawChart(): void {
   } else {
     context.clearRect(0, 0, bounds.width, bounds.height);
     context.translate(centerX, center.y);
-    const activeTheme = state.active > 0 ? state.active : 0;
+    drawStageBackground(
+      context,
+      transitionIndex >= 0 ? challengeBaseTheme(transitionIndex) : activeTheme,
+      bounds.width,
+      bounds.height,
+      -center.y,
+    );
     if (!state.transition) {
       drawThemeBackground(context, activeTheme, center.width, center.height);
-      drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, activeTheme, editingCanvas);
     }
 
     if (state.transition && chart.challengeTimes) {
-      const transitionIndex = chart.challengeTimes.findIndex((challenge) => challenge === state.transition);
       const challengeIndex = transitionIndex + 1;
       const baseThemeIndex = challengeBaseTheme(transitionIndex);
       // Draw the scene that remains visible outside the transition circle.
@@ -1570,7 +1632,7 @@ export function drawChart(): void {
       context.rect(-center.width, 0, center.width * 2, center.height);
       context.clip();
       drawThemeBackground(context, baseThemeIndex, center.width, center.height);
-      drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, baseThemeIndex, editingCanvas);
       context.restore();
       context.save();
       context.beginPath();
@@ -1578,7 +1640,7 @@ export function drawChart(): void {
       context.arc(0, transitionY, 15 * state.progress * center.height, 0, Math.PI * 2);
       context.clip();
       drawThemeBackground(context, challengeIndex, center.width, center.height);
-      drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex);
+      drawScene(context, currentSeconds, scale, cameraScale, cameraX, challengeIndex, editingCanvas);
       context.restore();
     }
     const cullRingsByTime = canCullLinesByTime();
@@ -1596,13 +1658,14 @@ export function drawChart(): void {
       themeColor(activeTheme, 2, { r: 255, g: 255, b: 255, a: 255 }),
       activeTheme > 0,
     );
-    drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
     drawCombo(context, scale);
-    drawSideMasks(context, bounds.width, bounds.height - center.y, center.width);
     if (cacheable) cachePreviewFrame(canvas, cacheKey);
   }
-  drawFps(context, scale);
   drawEditOverlay(context, bounds.width, bounds.height - center.y, center.width);
+  // Editor HUD stays crisp: it must not be swallowed by the frosted backdrop.
+  drawCanvasIndexes(context, currentSeconds, scale, cameraScale, cameraX);
+  drawFps(context, scale);
+  drawStageEdges(context, bounds.width, bounds.height - center.y, -center.y, center.width);
   drawEditorObjects(context, currentSeconds, scale);
   drawEditorKeyFrames(context, currentSeconds, scale);
   drawEditorInteraction(context, currentSeconds, scale);
@@ -1633,18 +1696,26 @@ function drawEditorInteraction(
 ): void {
   const state = getEditorVisualState();
   if (!isEditMode()) return;
+  // Overlays that live in canvas space must follow the same Canvas transform as
+  // the objects they sit on, otherwise the box/paste ghost drifts away from them.
+  const place = (x: number, time: number, inCanvasSpace: boolean): Point => {
+    const raw = {
+      x: (x + getEditorXOffset()) * DESIGN_WIDTH * viewportScale,
+      y: getEditTimeY(tickToSeconds(time), seconds, DESIGN_HEIGHT * viewportScale),
+    };
+    return inCanvasSpace ? editorCanvasTransform(raw, state.canvasIndex, seconds, viewportScale) : raw;
+  };
   if (state.marquee) {
-    const x0 = (state.marquee.x0 + getEditorXOffset()) * DESIGN_WIDTH * viewportScale;
-    const x1 = (state.marquee.x1 + getEditorXOffset()) * DESIGN_WIDTH * viewportScale;
-    const y0 = getEditTimeY(tickToSeconds(state.marquee.time0), seconds, DESIGN_HEIGHT * viewportScale);
-    const y1 = getEditTimeY(tickToSeconds(state.marquee.time1), seconds, DESIGN_HEIGHT * viewportScale);
-    const x = Math.min(x0, x1);
-    const y = Math.min(y0, y1);
+    const canvasSpace = state.mode === "lineNote";
+    const p0 = place(state.marquee.x0, state.marquee.time0, canvasSpace);
+    const p1 = place(state.marquee.x1, state.marquee.time1, canvasSpace);
+    const x = Math.min(p0.x, p1.x);
+    const y = Math.min(p0.y, p1.y);
     context.strokeStyle = "rgba(80, 180, 255, 0.95)";
     context.fillStyle = "rgba(80, 180, 255, 0.18)";
     context.lineWidth = 1;
-    context.fillRect(x, y, Math.abs(x1 - x0), Math.abs(y1 - y0));
-    context.strokeRect(x, y, Math.abs(x1 - x0), Math.abs(y1 - y0));
+    context.fillRect(x, y, Math.abs(p1.x - p0.x), Math.abs(p1.y - p0.y));
+    context.strokeRect(x, y, Math.abs(p1.x - p0.x), Math.abs(p1.y - p0.y));
   }
   const preview = state.pastePreview;
   if (!preview) return;
@@ -1653,8 +1724,8 @@ function drawEditorInteraction(
   context.fillStyle = "#9fd7ff";
   context.strokeStyle = "#9fd7ff";
   context.lineWidth = Math.max(1, 3 * viewportScale);
-  const drawX = (x: number) => (x + getEditorXOffset()) * DESIGN_WIDTH * viewportScale;
-  const drawY = (time: number) => getEditTimeY(tickToSeconds(time), seconds, DESIGN_HEIGHT * viewportScale);
+  const canvasSpace = preview.kind === "lineNote";
+  const drawX = (x: number, time: number) => place(x, time, canvasSpace);
   for (const line of preview.lines) {
     for (let index = 1; index < line.points.length; index += 1) {
       const start = line.points[index - 1];
@@ -1664,27 +1735,26 @@ function drawEditorInteraction(
         const ratio = part / 24;
         const x = start.xPosition + (end.xPosition - start.xPosition) * ease(start.easeType, ratio);
         const time = start.time + (end.time - start.time) * ratio;
-        const px = drawX(x);
-        const py = drawY(time);
-        if (part === 0) context.moveTo(px, py);
-        else context.lineTo(px, py);
+        const point = drawX(x, time);
+        if (part === 0) context.moveTo(point.x, point.y);
+        else context.lineTo(point.x, point.y);
       }
       context.stroke();
     }
     for (const point of line.points) {
+      const position = drawX(point.xPosition, point.time);
       context.beginPath();
-      context.arc(drawX(point.xPosition), drawY(point.time), 6, 0, Math.PI * 2);
+      context.arc(position.x, position.y, 6, 0, Math.PI * 2);
       context.fill();
     }
     for (const note of line.notes) {
-      const noteX = note.previewX;
-      const noteY = drawY(note.time);
+      const head = drawX(note.previewX, note.time);
       context.beginPath();
-      context.arc(drawX(noteX), noteY, 8, 0, Math.PI * 2);
+      context.arc(head.x, head.y, 8, 0, Math.PI * 2);
       context.stroke();
       if (note.type === 2 && note.otherInformations?.length) {
-        const tailY = drawY(note.otherInformations[0]);
-        context.strokeRect(drawX(noteX) - 8, Math.min(noteY, tailY), 16, Math.abs(tailY - noteY));
+        const tail = drawX(note.previewX, note.otherInformations[0]);
+        context.strokeRect(head.x - 8, Math.min(head.y, tail.y), 16, Math.abs(tail.y - head.y));
       }
     }
   }
@@ -1698,17 +1768,17 @@ function drawEditorInteraction(
       const ratio = part / 24;
       const x = startX + (endX - startX) * ease(start.easeType, ratio);
       const time = start.time + (end.time - start.time) * ratio;
-      const px = drawX(x);
-      const py = drawY(time);
-      if (part === 0) context.moveTo(px, py);
-      else context.lineTo(px, py);
+      const point = drawX(x, time);
+      if (part === 0) context.moveTo(point.x, point.y);
+      else context.lineTo(point.x, point.y);
     }
     context.stroke();
   }
   for (const item of preview.keys) {
     const xValue = (preview.kind === "canvasSpeed" || preview.kind === "cameraScale") ? item.value / 20 : item.value;
+    const position = drawX(xValue, item.time);
     context.beginPath();
-    context.arc(drawX(xValue), drawY(item.time), 7, 0, Math.PI * 2);
+    context.arc(position.x, position.y, 7, 0, Math.PI * 2);
     context.fill();
   }
   context.restore();

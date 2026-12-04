@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { hasImportedChart, loadChart, loadMusic, newChart } from "../fileManager";
+import { hasImportedChart, importChartAndMusic, newChart } from "../fileManager";
 
 const router = useRouter();
 const chartImported = ref(hasImportedChart());
@@ -14,10 +14,9 @@ function enterEditor(): void {
   void router.push("/editor");
 }
 
-async function importChartAndMusic(): Promise<void> {
-  const result = await loadChart();
+async function importChartAndMusicFiles(): Promise<void> {
+  const result = await importChartAndMusic();
   if (result === "blocked" || result === "cancelled") return;
-  await loadMusic();
   if (result === "forced") enterEditor();
 }
 
@@ -43,7 +42,7 @@ onBeforeUnmount(() => {
         <button
           class="simpleButton startButton"
           type="button"
-          @click="importChartAndMusic"
+          @click="importChartAndMusicFiles"
         >
           导入谱面与音乐
         </button>
@@ -84,11 +83,11 @@ onBeforeUnmount(() => {
 .startCard {
   width: min(640px, 100%);
   padding: 36px;
-  border: 1px solid #555;
+  border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: #2b2b2b;
+  background: var(--bg-panel);
   box-sizing: border-box;
-  color: #f2f2f2;
+  color: var(--text);
 }
 
 h1 {
@@ -100,7 +99,7 @@ h1 {
 
 .startDescription {
   margin: 0 0 28px;
-  color: #cfcfcf;
+  color: var(--text-dim);
   line-height: 1.6;
   text-align: center;
 }
@@ -126,7 +125,7 @@ h1 {
 
 .startHint {
   margin: 18px 0 0;
-  color: #9a9a9a;
+  color: var(--text-dim);
   font-size: 14px;
   text-align: center;
 }

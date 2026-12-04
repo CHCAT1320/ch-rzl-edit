@@ -1,6 +1,7 @@
 type Color = { r?: number; g?: number; b?: number; a?: number };
 import { beatTickToSeconds, getBeatDensity, getEditTimeY, getEditorXOffset, getVerticalDensity, isEditMode } from "./editMode";
 import { isDialogOpen, showAlert } from "./dialog";
+import { getPlaybackSeconds, pausePlayback, seekPlaybackSeconds } from "./playback";
 import { isOverlayOpen } from "./overlay";
 type Point = { time: number; xPosition: number; color: Color; easeType?: number; canvasIndex: number; floorPosition?: number };
 type Note = { type: number; time: number; floorPosition?: number; otherInformations?: number[] };
@@ -1040,7 +1041,7 @@ function snapX(value: number): number {
 }
 
 function currentTime(): number {
-  return document.querySelector<HTMLAudioElement>("#audio")?.currentTime ?? 0;
+  return getPlaybackSeconds();
 }
 
 function bpmAtSeconds(seconds: number): number {
@@ -1080,22 +1081,50 @@ function snapTime(value: number): number {
 }
 
 function toChartPoint(clientX: number, clientY: number): { x: number; time: number } {
-  return toCanvasChartPoint(clientX, clientY, editingCanvasIndex());
+  // Line/note editing happens in the canvas' transformed space (Canvas X/Y
+  // offsets and rotation are applied to the drawn objects), so the cursor must
+  // be mapped back through the same transform.
+  if (mode() === "lineNote") return toCanvasChartPoint(clientX, clientY, editingCanvasIndex());
+  const canvas = editorCanvas;
+  if (!canvas) return { x: 0, time: currentTime() };
+  const rect = canvas.getBoundingClientRect();
+  const playfield = calculateCenterSize(rect.width, rect.height);
+  const x = (clientX - rect.left - rect.width / 2) / playfield.width - getEditorXOffset();
+  const y = (clientY - rect.top - playfield.y) / playfield.height;
+  const speed = Number(document.querySelector<HTMLInputElement>("#chartSpeed")?.value) || 7;
+  const seconds = currentTime() + (0.74 - y) * 1280 / ((215 / 32 + speed) * 10 / 129 * 1280);
+  return { x: snapX(x), time: snapTime(seconds) };
 }
 
-function toCanvasChartPoint(clientX: number, clientY: number, _canvasIndex: number): { x: number; time: number } {
+function toCanvasChartPoint(clientX: number, clientY: number, canvasIndex: number): { x: number; time: number } {
   const canvas = editorCanvas;
   if (!canvas) return { x: 0, time: currentTime() };
   const rect = canvas.getBoundingClientRect();
   const playfield = calculateCenterSize(rect.width, rect.height);
   const current = currentTime();
-  const width = playfield.width;
-  const height = playfield.height;
-  const ringY = height * 0.74;
-  const localX = clientX - rect.left - rect.width / 2 - getEditorXOffset() * width;
-  const localY = clientY - rect.top - playfield.y;
-  const seconds = current + (ringY - localY) / (editorSpeedRatio() * height);
-  return { x: snapX(localX / width), time: snapTime(seconds) };
+  const viewportScale = Math.min(playfield.width / 720, playfield.height / 1280);
+  const move = chart?.canvasMoves[canvasIndex];
+  let localX = clientX - rect.left - rect.width / 2;
+  let localY = clientY - rect.top - playfield.y;
+  if (move) {
+    const rotation = editorKeyPointValue(move.rotationKeyPoints, current) * Math.PI / 180;
+    const offsetY = editorKeyPointValue(move.yPositionKeyPoints, current) * 720 * viewportScale;
+    const canvasX = editorKeyPointValue(move.xPositionKeyPoints, current);
+    const pivotX = (canvasX + getEditorXOffset()) * playfield.width;
+    const pivotY = 1280 * viewportScale * 0.74;
+    const dx = localX - pivotX;
+    const dy = localY - offsetY - pivotY;
+    const cos = Math.cos(-rotation);
+    const sin = Math.sin(-rotation);
+    localX = pivotX + dx * cos - dy * sin;
+    localY = pivotY + dx * sin + dy * cos;
+  }
+  const shiftX = move ? editorKeyPointValue(move.xPositionKeyPoints, current) * playfield.width : 0;
+  const x = (localX - shiftX) / playfield.width - getEditorXOffset();
+  const y = localY / playfield.height;
+  const speed = Number(document.querySelector<HTMLInputElement>("#chartSpeed")?.value) || 7;
+  const seconds = current + (0.74 - y) * 1280 / ((215 / 32 + speed) * 10 / 129 * 1280);
+  return { x: snapX(x), time: snapTime(seconds) };
 }
 
 function rawChartX(clientX: number): number {
@@ -1211,21 +1240,57 @@ function lineXAtTime(line: Line, time: number): number | null {
   return start.xPosition + (end.xPosition - start.xPosition) * speedEase(start.easeType, ratio);
 }
 
-function editorSpeedRatio(): number {
-  const value = Number(document.querySelector<HTMLInputElement>("#chartSpeed")?.value);
-  const speed = Number.isFinite(value) ? Math.max(0, value) : 7;
-  return (215 / 32 + speed) * (10 / 129);
+function editorKeyPointValue(points: KeyPoint[] | undefined, seconds: number, fallback = 0): number {
+  if (!points || points.length === 0) return fallback;
+  const tick = secondsToTick(seconds);
+  if (points.length === 1 || tick <= points[0].time) return tick < points[0].time ? fallback : points[0].value;
+  for (let index = 1; index < points.length; index += 1) {
+    const start = points[index - 1];
+    const end = points[index];
+    if (tick <= end.time) {
+      const ratio = (tick - start.time) / (end.time - start.time || 1);
+      return start.value + (end.value - start.value) * speedEase(start.easeType, ratio);
+    }
+  }
+  return points[points.length - 1].value;
 }
 
-function editorScreenPosition(x: number, time: number, _canvasIndex?: number): { x: number; y: number } | null {
+export function editorCanvasTransform(position: { x: number; y: number }, canvasIndex: number, seconds: number, viewportScale: number): { x: number; y: number } {
+  const move = chart?.canvasMoves[canvasIndex];
+  if (!move) return position;
+  const rotation = editorKeyPointValue(move.rotationKeyPoints, seconds) * Math.PI / 180;
+  // The editing layer applies the Canvas X/Y offsets exactly like the preview
+  // does, so a canvas keeps its position whether it is selected or not.
+  const offsetY = editorKeyPointValue(move.yPositionKeyPoints, seconds) * 720 * viewportScale;
+  const canvasX = editorKeyPointValue(move.xPositionKeyPoints, seconds);
+  const shiftX = canvasX * 720 * viewportScale;
+  if (rotation === 0 && offsetY === 0 && shiftX === 0) return position;
+  const pivotX = (canvasX + getEditorXOffset()) * 720 * viewportScale;
+  const pivotY = 1280 * viewportScale * 0.74;
+  const dx = position.x + shiftX - pivotX;
+  const dy = position.y - pivotY;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return {
+    x: pivotX + dx * cos - dy * sin,
+    y: pivotY + dx * sin + dy * cos + offsetY,
+  };
+}
+
+function editorScreenPosition(x: number, time: number, canvasIndex?: number): { x: number; y: number } | null {
   if (!editorCanvas) return null;
   const rect = editorCanvas.getBoundingClientRect();
   const playfield = calculateCenterSize(rect.width, rect.height);
   const current = currentTime();
   const viewportScale = Math.min(playfield.width / 720, playfield.height / 1280);
+  const local = {
+    x: (x + getEditorXOffset()) * playfield.width,
+    y: getEditTimeY(beatTickToSeconds(time), current, 1280 * viewportScale),
+  };
+  const transformed = canvasIndex === undefined ? local : editorCanvasTransform(local, canvasIndex, current, viewportScale);
   return {
-    x: rect.left + rect.width / 2 + (x + getEditorXOffset()) * playfield.width,
-    y: rect.top + playfield.y + getEditTimeY(beatTickToSeconds(time), current, 1280 * viewportScale),
+    x: rect.left + rect.width / 2 + transformed.x,
+    y: rect.top + playfield.y + transformed.y,
   };
 }
 
@@ -1758,10 +1823,8 @@ export function setupChartEditor(): () => void {
     if (target instanceof HTMLButtonElement || target instanceof HTMLAudioElement) target.blur();
   };
   document.addEventListener("mousedown", handleDocumentMouseDown, true);
-  document.querySelectorAll<HTMLButtonElement>(".propertyTab").forEach((tab) => tab.addEventListener("click", () => {
-    document.querySelectorAll(".propertyTab").forEach((item) => item.classList.toggle("active", item === tab));
-    document.querySelectorAll(".propertyPanel").forEach((panel) => panel.classList.toggle("active", panel.id === tab.dataset.panel));
-  }));
+  // Tab switching is owned by EditorSidebar.vue so the rail and the classic
+  // tab bar can share the same panel state.
   canvas.addEventListener("mousemove", (event) => { mouseX = event.clientX; mouseY = event.clientY; });
   canvas.addEventListener("click", (event) => {
     if (!isEditMode()) return;
@@ -1827,14 +1890,12 @@ export function setupChartEditor(): () => void {
   };
   window.addEventListener("mouseup", handleWindowMouseUp);
   canvas.addEventListener("wheel", (event) => {
-    const audio = document.querySelector<HTMLAudioElement>("#audio");
-    if (!audio?.src) return;
+    if (!chart) return;
     event.preventDefault();
-    audio.pause();
+    pausePlayback();
     const density = Math.max(1, Number(document.querySelector<HTMLInputElement>("#beatDensity")?.value) || 1);
-    const step = 60 / (bpmAtSeconds(audio.currentTime) * density);
-    const duration = Number.isFinite(audio.duration) ? audio.duration : Number.POSITIVE_INFINITY;
-    audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime - Math.sign(event.deltaY) * step));
+    const step = 60 / (bpmAtSeconds(getPlaybackSeconds()) * density);
+    seekPlaybackSeconds(getPlaybackSeconds() - Math.sign(event.deltaY) * step);
     window.dispatchEvent(new Event("editorseek"));
   }, { passive: false });
   document.querySelector("#applyProperty")?.addEventListener("click", applyProperties);

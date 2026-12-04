@@ -1,4 +1,5 @@
 import { MONO_FONT_STACK } from "./canvas";
+import { getPlaybackSeconds } from "./playback";
 
 let previewMode = false;
 let editModeEnabled = true;
@@ -121,8 +122,7 @@ function drawBeatLines(
   playfieldWidth: number,
   height: number,
 ): void {
-  const audio = document.querySelector<HTMLAudioElement>("#audio");
-  const currentTime = audio?.src ? audio.currentTime : 0;
+  const currentTime = getPlaybackSeconds();
   const density = getBeatDensity();
   const viewportScale = Math.min(playfieldWidth / 720, height / 1280);
   const ringY = height * 0.74;
@@ -209,6 +209,32 @@ export function getEditingCanvasIndex(): number {
   return Math.max(0, Math.trunc(Number(input?.value) || 0));
 }
 
+const FROST_BLUR_PX = 6;
+
+// Frosted glass: snapshot the already-rendered frame at full resolution and
+// blur it with the native canvas filter. The snapshot is drawn slightly scaled
+// up so the blur's half-transparent border falls outside the canvas instead of
+// fading the edges.
+function frostRenderedChart(context: CanvasRenderingContext2D): void {
+  const canvas = context.canvas;
+  const width = canvas.width;
+  const height = canvas.height;
+  if (!width || !height) return;
+  const zoom = 1 + (FROST_BLUR_PX * 4) / Math.min(width, height);
+  context.save();
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.filter = `blur(${FROST_BLUR_PX}px)`;
+  // Browsers without canvas filters report "none" here; the tint alone is fine.
+  if (context.filter !== "none") {
+    const drawWidth = width * zoom;
+    const drawHeight = height * zoom;
+    context.drawImage(canvas, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+  }
+  context.restore();
+}
+
 export function drawEditOverlay(
   context: CanvasRenderingContext2D,
   surfaceWidth: number,
@@ -216,7 +242,14 @@ export function drawEditOverlay(
   playfieldWidth: number,
 ): void {
   if (!isEditMode()) return;
-  context.fillStyle = "rgba(0, 0, 0, 0.68)";
-  context.fillRect(-surfaceWidth / 2, 0, surfaceWidth, height);
+  frostRenderedChart(context);
+  const canvas = context.canvas;
+  context.save();
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.fillStyle = "rgba(8, 10, 14, 0.22)";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "rgba(255, 255, 255, 0.05)";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.restore();
   drawBeatLines(context, surfaceWidth, playfieldWidth, height);
 }

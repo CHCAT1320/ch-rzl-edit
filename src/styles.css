@@ -1,65 +1,207 @@
 :root {
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
   --font-ui: "JetBrains Mono", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", monospace;
+
+  --bg-page: #000000;
+  --bg-header: rgb(43, 43, 43);
+  --bg-panel: rgb(43, 43, 43);
+  --bg-card: #2a2a2a;
+  --bg-input: #303030;
+  --bg-input-alt: #202020;
+  --bg-tab: #303030;
+  --bg-tab-active: #666666;
+  --bg-button: #3b3b3b;
+  --bg-button-hover: #4a4a4a;
+  --bg-button-active: #303030;
+  --text: #f2f2f2;
+  --text-dim: #cfcfcf;
+  --text-soft: #dddddd;
+  --border: #666666;
+  --border-soft: #555555;
+  --border-strong: #ffffff;
+  --border-input: #777777;
+  --accent: #7fb8ff;
+  --canvas-backdrop: rgb(128, 127, 127);
+}
+
+:root[data-theme="light"] {
+  --bg-page: #eceef1;
+  --bg-header: #f6f7f9;
+  --bg-panel: #fbfbfc;
+  --bg-card: #ffffff;
+  --bg-input: #ffffff;
+  --bg-input-alt: #ffffff;
+  --bg-tab: #eceef1;
+  --bg-tab-active: #c9d6e6;
+  --bg-button: #ffffff;
+  --bg-button-hover: #eef2f7;
+  --bg-button-active: #e2e8f0;
+  --text: #181a1d;
+  --text-dim: #4a4f57;
+  --text-soft: #33383f;
+  --border: #b9c0c8;
+  --border-soft: #cfd5dc;
+  --border-strong: #8b939c;
+  --border-input: #b9c0c8;
+  --accent: #2f6fbf;
+  --canvas-backdrop: #d8dde3;
 }
 
 html, body {
   border: 0;
   margin: 0;
   padding: 0;
-  background-color: black;
+  height: 100%;
+  background-color: var(--bg-page);
+  color: var(--text);
   font-family: var(--font-ui);
 }
 
 input, select, textarea, button {
   font-family: inherit;
 }
+
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
 header {
-  width: 100vw;
-  height: 80px;
-  background-color: rgb(43, 43, 43);
-  border-bottom: 1px solid #fff;
+  position: relative;
+  z-index: 30;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 80px;
+  padding: 10px 16px;
   box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
-  overflow-x: auto;
-  overflow-y: hidden;
+  gap: 10px;
+  background-color: var(--bg-header);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text);
 }
+
 #editArea {
-  display: grid;
-  width: 100vw;
-  height: calc(100vh - 80px);
-  grid-template-columns: 70vw 30vw;
-  grid-template-rows: 1fr;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  width: 100%;
+  overflow: hidden;
 }
+
 #cvs {
-  height: calc(100vh - 80px);
-  width: 70vw;
-  background-color: rgb(128, 127, 127);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: block;
+  background-color: var(--canvas-backdrop);
 }
+
+/* ---------- side dock (rail + board) ---------- */
+
+#sideDock {
+  display: flex;
+  flex: 0 0 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Left layout: the dock floats above the canvas, so opening/closing a panel
+   never resizes or moves the 9:16 preview. */
+:root[data-layout="left"] #sideDock {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+}
+
+:root[data-layout="classic"] #sideDock {
+  position: static;
+  order: 1;
+}
+
 #editBoard {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 16px;
-  padding: 20px;
-  height: calc(100vh - 80px);
-  width: 30vw;
-  background-color: rgb(43, 43, 43);
-  border-left: 1px solid #fff;
+  gap: 14px;
+  padding: 16px;
+  height: 100%;
+  width: 330px;
+  background-color: var(--bg-panel);
+  border-left: 1px solid var(--border-strong);
   box-sizing: border-box;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
+:root[data-layout="left"] #editBoard {
+  width: 330px;
+  border-left: none;
+  border-right: 1px solid var(--border-strong);
+  box-shadow: 10px 0 26px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="light"][data-layout="left"] #editBoard {
+  box-shadow: 10px 0 26px rgba(15, 25, 40, 0.14);
+}
+
+:root[data-layout="classic"] #editBoard {
+  width: 30vw;
+  min-width: 300px;
+}
+
+.dockRail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 78px;
+  padding: 14px 8px;
+  box-sizing: border-box;
+  background-color: var(--bg-header);
+  border-right: 1px solid var(--border-soft);
+  overflow-y: auto;
+}
+
+.dockTab {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-tab);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.dockTab:hover {
+  background: var(--bg-button-hover);
+}
+
+.dockTab.active {
+  background: var(--bg-tab-active);
+  border-color: var(--border-strong);
+}
+
 .editBoardTitle {
   margin: 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #666;
-  color: #f2f2f2;
-  font-size: 28px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 20px;
   font-weight: 500;
   line-height: 1.4;
   text-align: center;
@@ -84,23 +226,25 @@ header {
   opacity: 0.7;
 }
 
+/* ---------- controls ---------- */
+
 .chartSpeedControl {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  color: #f2f2f2;
-  font-size: 16px;
+  color: var(--text);
+  font-size: 15px;
 }
 
 .chartSpeedControl input[type="number"],
 .chartSpeedControl select {
   height: 32px;
   padding: 0 8px;
-  border: 1px solid #777;
+  border: 1px solid var(--border-input);
   border-radius: 4px;
-  background-color: #303030;
-  color: #f2f2f2;
+  background-color: var(--bg-input);
+  color: var(--text);
   font: inherit;
   box-sizing: border-box;
 }
@@ -113,115 +257,13 @@ header {
   min-width: 140px;
 }
 
-.easeCurvePreview {
-  display: block;
-  width: 100%;
-  height: 64px;
-  margin: 8px 0 12px;
-  border: 1px solid #444;
-  border-radius: 6px;
-  background: #1b1b1b;
-  box-sizing: border-box;
-}
-
-.easeCurveGrid {
-  stroke: #3a3a3a;
-  stroke-width: 1;
-  fill: none;
-}
-
-.easeCurveReference {
-  stroke: #5a5a5a;
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-  fill: none;
-}
-
-.easeCurvePath {
-  stroke: #7fb8ff;
-  stroke-width: 2;
-  fill: none;
-}
-
-#chartSpeed {
-  width: 96px;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid #777;
-  border-radius: 4px;
-  background-color: #303030;
-  color: #f2f2f2;
-  font: inherit;
-  box-sizing: border-box;
-}
-
-#showCanvasIndex {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: #cfcfcf;
-}
-
-#beatDensity,
-#verticalDensity,
-#editorXOffset {
-  width: 96px;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid #777;
-  border-radius: 4px;
-  background-color: #303030;
-  color: #f2f2f2;
-  font: inherit;
-  box-sizing: border-box;
-}
-
-#editObjectMode {
-  height: 36px;
-  min-width: 120px;
-  padding: 0 8px;
-  border: 1px solid #777;
-  border-radius: 4px;
-  background: #303030;
-  color: #f2f2f2;
-  font: inherit;
-}
-
-.propertyEditor {
-  display: grid;
-  gap: 8px;
-  color: #f2f2f2;
-}
-.propertyTabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.propertyTab { flex: 1 1 60px; min-height: 32px; border: 1px solid #666; border-radius: 3px; background: #303030; color: #ddd; cursor: pointer; }
-.propertyTab.active { background: #666; color: #fff; border-color: #aaa; }
-.propertyPanel { display: none; gap: 8px; }
-.propertyPanel.active { display: grid; }
-.selectedObjectForm { display: grid; gap: 8px; }
-
-.propertyEditorTitle {
-  font-size: 15px;
-  color: #cfcfcf;
-}
-
-.listEditorHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #ddd; }
-.listEditor { display: grid; gap: 10px; }
-.editorCard { display: grid; gap: 8px; padding: 8px; border: 1px solid #555; border-radius: 4px; background: #2a2a2a; }
-.fieldRow { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; align-items: center; min-width: 0; }
-.fieldRow span { color: #cfcfcf; font-size: 13px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.colorField { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 6px; min-width: 0; }
-.linePanelDisabled .lineColorEditor { opacity: 0.45; pointer-events: none; }
-.listEditorRow input, .listEditorRow select, .editorCard input, .editorCard select, .fieldRow input { min-width: 0; width: 100%; height: 30px; padding: 0 6px; border: 1px solid #666; border-radius: 3px; background: #202020; color: #eee; box-sizing: border-box; }
-.listEditorRow button, .miniButton, .editorCard button { height: 30px; padding: 0 8px; border: 1px solid #777; border-radius: 3px; background: #383838; color: #eee; cursor: pointer; }
-.lineColorEditor { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid #666; }
-
 .headerCanvasControl {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
   gap: 10px;
-  color: #f2f2f2;
-  font-size: 15px;
+  color: var(--text);
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -230,41 +272,104 @@ header .headerCanvasControl:first-of-type {
 }
 
 #editingCanvasIndex {
-  width: 72px;
-  height: 36px;
+  width: 68px;
+  height: 34px;
   padding: 0 8px;
-  border: 1px solid #777;
+  border: 1px solid var(--border-input);
   border-radius: 4px;
-  background-color: #303030;
-  color: #f2f2f2;
+  background-color: var(--bg-input);
+  color: var(--text);
   font: inherit;
   box-sizing: border-box;
 }
+
+.menuRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.menuRow input[type="number"] {
+  width: 100px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  background-color: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.menuRow input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#beatDensity,
+#verticalDensity,
+#editorXOffset,
+#chartSpeed {
+  width: 96px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  background-color: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+#showCanvasIndex {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#editObjectMode {
+  height: 34px;
+  min-width: 118px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+}
+
 .simpleButton {
   flex: 0 0 auto;
-  min-width: 88px;
-  height: 36px;
-  padding: 0 16px;
-  border: 1px solid #8f8f8f;
+  min-width: 84px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--border-input);
   border-radius: 4px;
-  background-color: #3b3b3b;
-  color: #f2f2f2;
+  background-color: var(--bg-button);
+  color: var(--text);
   font: inherit;
+  font-size: 14px;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .simpleButton:hover {
-  background-color: #4a4a4a;
-  border-color: #c8c8c8;
+  background-color: var(--bg-button-hover);
+  border-color: var(--border-strong);
 }
 
 .simpleButton:active {
-  background-color: #303030;
+  background-color: var(--bg-button-active);
 }
 
 .simpleButton:focus-visible {
-  outline: 2px solid #ffffff;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -281,6 +386,243 @@ header .headerCanvasControl:first-of-type {
   text-decoration: none;
 }
 
-.container {
-  min-height: 100vh;
+.miniButton {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-input);
+  border-radius: 3px;
+  background: var(--bg-button);
+  color: var(--text);
+  font-size: 13px;
+}
+
+header .miniButton {
+  height: 34px;
+}
+
+.miniButton,
+.editorCard button,
+.listEditorRow button {
+  cursor: pointer;
+}
+
+/* ---------- header menus ---------- */
+
+.menuButton {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.menuPanel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  display: grid;
+  gap: 12px;
+  min-width: 220px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+}
+
+.menuGroup {
+  display: grid;
+  gap: 6px;
+}
+
+.menuGroupTitle {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.segment {
+  display: flex;
+  gap: 6px;
+}
+
+.segment button {
+  flex: 1 1 0;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-tab);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.segment button.active {
+  background: var(--bg-tab-active);
+  border-color: var(--border-strong);
+}
+
+/* ---------- property panels ---------- */
+
+.propertyEditor {
+  display: grid;
+  gap: 8px;
+  color: var(--text);
+}
+
+.propertyTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.propertyTab {
+  flex: 1 1 60px;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-tab);
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.propertyTab.active {
+  background: var(--bg-tab-active);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.propertyPanel {
+  display: none;
+  gap: 8px;
+}
+
+.propertyPanel.active {
+  display: grid;
+}
+
+.selectedObjectForm {
+  display: grid;
+  gap: 8px;
+}
+
+.propertyEditorTitle {
+  font-size: 14px;
+  color: var(--text-dim);
+}
+
+.listEditorHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.listEditor {
+  display: grid;
+  gap: 10px;
+}
+
+.editorCard {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  background: var(--bg-card);
+}
+
+.fieldRow {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.fieldRow span {
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.colorField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.linePanelDisabled .lineColorEditor {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.listEditorRow input,
+.listEditorRow select,
+.editorCard input,
+.editorCard select,
+.fieldRow input {
+  min-width: 0;
+  width: 100%;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-input-alt);
+  color: var(--text);
+  box-sizing: border-box;
+}
+
+.listEditorRow button,
+.editorCard button {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 3px;
+  background: var(--bg-button);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lineColorEditor {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- misc ---------- */
+
+.easeCurvePreview {
+  display: block;
+  width: 100%;
+  height: 64px;
+  margin: 8px 0 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg-input-alt);
+  box-sizing: border-box;
+}
+
+.easeCurveGrid {
+  stroke: var(--border);
+  stroke-width: 1;
+  fill: none;
+}
+
+.easeCurveReference {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  fill: none;
+  opacity: 0.4;
+}
+
+.easeCurvePath {
+  stroke: var(--accent);
+  stroke-width: 2;
+  fill: none;
 }
