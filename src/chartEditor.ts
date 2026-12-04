@@ -1823,10 +1823,8 @@ export function setupChartEditor(): () => void {
     if (target instanceof HTMLButtonElement || target instanceof HTMLAudioElement) target.blur();
   };
   document.addEventListener("mousedown", handleDocumentMouseDown, true);
-  document.querySelectorAll<HTMLButtonElement>(".propertyTab").forEach((tab) => tab.addEventListener("click", () => {
-    document.querySelectorAll(".propertyTab").forEach((item) => item.classList.toggle("active", item === tab));
-    document.querySelectorAll(".propertyPanel").forEach((panel) => panel.classList.toggle("active", panel.id === tab.dataset.panel));
-  }));
+  // Tab switching is owned by EditorSidebar.vue so the rail and the classic
+  // tab bar can share the same panel state.
   canvas.addEventListener("mousemove", (event) => { mouseX = event.clientX; mouseY = event.clientY; });
   canvas.addEventListener("click", (event) => {
     if (!isEditMode()) return;

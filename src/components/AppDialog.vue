@@ -80,7 +80,7 @@ function handleEscape(): void {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.65);
+  background: rgba(0, 0, 0, 0.45);
   box-sizing: border-box;
 }
 
@@ -90,10 +90,10 @@ function handleEscape(): void {
   display: flex;
   flex-direction: column;
   padding: 24px;
-  border: 1px solid #666;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #2b2b2b;
-  color: #f2f2f2;
+  background: var(--bg-panel);
+  color: var(--text);
   box-sizing: border-box;
 }
 
@@ -109,7 +109,7 @@ function handleEscape(): void {
 
 .dialogMessage {
   margin: 0 0 20px;
-  color: #cfcfcf;
+  color: var(--text-dim);
   line-height: 1.6;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -133,10 +133,10 @@ function handleEscape(): void {
   gap: 10px;
   align-items: start;
   padding: 10px 12px;
-  border: 1px solid #444;
+  border: 1px solid var(--border);
   border-left: 3px solid #777;
   border-radius: 6px;
-  background: #232323;
+  background: var(--bg-input-alt);
 }
 
 .dialogIssue--error {
@@ -157,7 +157,7 @@ function handleEscape(): void {
 .dialogIssueBadge {
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid #666;
+  border: 1px solid var(--border);
   font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;
@@ -195,7 +195,7 @@ function handleEscape(): void {
 }
 
 .dialogIssueText {
-  color: #ececec;
+  color: var(--text);
   font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;

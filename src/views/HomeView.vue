@@ -83,11 +83,11 @@ onBeforeUnmount(() => {
 .startCard {
   width: min(640px, 100%);
   padding: 36px;
-  border: 1px solid #555;
+  border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: #2b2b2b;
+  background: var(--bg-panel);
   box-sizing: border-box;
-  color: #f2f2f2;
+  color: var(--text);
 }
 
 h1 {
@@ -99,7 +99,7 @@ h1 {
 
 .startDescription {
   margin: 0 0 28px;
-  color: #cfcfcf;
+  color: var(--text-dim);
   line-height: 1.6;
   text-align: center;
 }
@@ -125,7 +125,7 @@ h1 {
 
 .startHint {
   margin: 18px 0 0;
-  color: #9a9a9a;
+  color: var(--text-dim);
   font-size: 14px;
   text-align: center;
 }
